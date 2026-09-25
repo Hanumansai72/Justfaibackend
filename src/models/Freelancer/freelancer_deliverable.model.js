@@ -1,0 +1,76 @@
+const mongoose = require("mongoose");
+
+const freelancer_deliverableschema = new mongoose.Schema(
+  {
+    Project_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Project",
+      required: true,
+    },
+    freelancerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Freelancer",
+      required: false,
+      default: null,
+    },
+    clientId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Client",
+      required: false,
+      default: null,
+    },
+    MilestoneId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Milestone",
+      required: false,
+      default: null,
+    },
+    status: {
+      type: String,
+      enum: [
+        "IN_REVIEW",
+        "FUNDED",
+        "SUBMITTED",
+        "REVISION_REQUESTED",
+        "APPROVED",
+        "RELEASED",
+        "completed",
+      ],
+      default: "SUBMITTED",
+    },
+    name: {
+      type: String,
+      default: "",
+    },
+    fileUrl: {
+      type: String,
+      default: "",
+    },
+    url: {
+      type: String,
+      default: "",
+    },
+    type: {
+      type: String,
+      enum: ["link", "file", "url"],
+      default: "link",
+    },
+    notes: {
+      type: String,
+      default: "",
+    },
+    uploadDate: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { timestamps: true }
+);
+
+const FreelancerDeliverable =
+  mongoose.models.FreelancerDeliverable ||
+  mongoose.model("FreelancerDeliverable", freelancer_deliverableschema);
+
+module.exports = FreelancerDeliverable;
+module.exports.FreelancerDeliverable = FreelancerDeliverable;
+module.exports.freelancer_deliverableschema = freelancer_deliverableschema;
