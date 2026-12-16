@@ -1,4 +1,3 @@
-const pdfModule = require("pdf-parse");
 const fs = require("fs/promises");
 
 const COMMON_SKILLS = [
@@ -16,6 +15,8 @@ const ROLE_KEYWORDS = [
 ];
 
 async function parsePdf(fileBuffer) {
+    // The optional native PDF runtime must not run during API startup.
+    const pdfModule = require("pdf-parse");
     // If pdfModule itself is a function (pdf-parse v1)
     if (typeof pdfModule === "function") {
         const data = await pdfModule(fileBuffer);
