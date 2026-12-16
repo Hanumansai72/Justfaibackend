@@ -44,7 +44,7 @@ const work = require('../controllers/WorkWorkflow.controller');
 router.use(require('../middlewares/portalAccess.middleware')('CLIENT'));
 router.use('/finance',require('./Finance.routes'));
 router.use('/push', require('./Push.routes'));
-router.post('/google-signup', ratelimiter, clientGoogleSignup);
+router.post('/google-signup', clientGoogleSignup);
 
 // Registration routes (/signup and /register)
 router.post(

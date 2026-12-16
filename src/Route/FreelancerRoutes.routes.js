@@ -41,7 +41,7 @@ const workOrigin = require('../middlewares/workOrigin.middleware');
 router.use(require('../middlewares/portalAccess.middleware')('FREELANCER'));
 router.use('/finance',require('./Finance.routes'));
 router.use('/push', require('./Push.routes'));
-router.post('/google-signup', ratelimiter, freelancerGoogleSignup);
+router.post('/google-signup', freelancerGoogleSignup);
 router.put('/onboarding', authenticate, completeOnboarding);
 router.get('/skills', async(req,res)=>{try {res.json({success:true,skills:await require('../models').SkillModel.getAllCatalogSkills()});} catch {res.status(503).json({success:false,message:'Unable to load skills.'});}});
 
@@ -56,7 +56,6 @@ router.post(
     body("fullName").notEmpty().withMessage("Full name required"),
   ],
   validateRequest,
-  ratelimiter,
   usersignup
 );
 
@@ -74,12 +73,11 @@ router.post(
     body("password").notEmpty().withMessage("Password required"),
   ],
   validateRequest,
-  ratelimiter,
   userlogin
 );
 
 // Google Login route
-router.post("/google-login", ratelimiter, freelancerGoogleLogin);
+router.post("/google-login", freelancerGoogleLogin);
 
 router.post("/logout", userlogout);
 router.get("/logout", userlogout);

@@ -45,11 +45,11 @@ if (shouldConnect) {
 
     redisClient.on("connect", () => {
       isConnected = false;
-      console.log(`✅ [Redis] Connected to ${redisConfig.host}:${redisConfig.port}`);
     });
 
     redisClient.on("ready", () => {
       isConnected = true;
+      console.log("[Redis] Ready");
     });
 
     redisClient.on("error", (err) => {
