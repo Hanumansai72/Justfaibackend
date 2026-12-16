@@ -1,5 +1,4 @@
 const {Server}=require('socket.io');
-const cookie=require('cookie');
 const Redis=require('ioredis');
 const {createAdapter}=require('@socket.io/redis-adapter');
 const {cookieNames,verifySessionToken}=require('../services/sessionCookies.service');
@@ -18,6 +17,7 @@ function initSocket(httpServer){
  }
  io.use(async(socket,next)=>{try{
   const role=String(socket.handshake.auth?.portal || '').toUpperCase();if(!['CLIENT','FREELANCER'].includes(role))throw Error('Portal selection required');
+  const cookie=await import('cookie');
   const cookies=(cookie.parseCookie || cookie.parse)(socket.handshake.headers.cookie || '');
   const token=cookies[cookieNames(role).token] || socket.handshake.auth?.token;
   if(!token)throw Error('Authentication required');const decoded=verifySessionToken(token,role);
