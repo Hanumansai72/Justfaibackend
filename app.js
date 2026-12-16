@@ -2,18 +2,39 @@ require('dotenv').config();
 const express=require('express');
 const cors=require('cors');
 const cookieParser=require('cookie-parser');
+const path=require('node:path');
 const {connectDB}=require('./src/config/db');
 if(process.env.NODE_ENV==='production' && !process.env.JWT_SECRET)throw new Error('JWT_SECRET must be configured.');
 require('./src/services/adminAuth.service').productionSafety();
 const app=express();
 app.set('trust proxy',1);
+const mobileSecurity=require('helmet')({
+  crossOriginResourcePolicy:{policy:'same-origin'},
+  contentSecurityPolicy:{directives:{
+    scriptSrc:["'self'",'https://accounts.google.com'],
+    styleSrc:["'self'","'unsafe-inline'",'https://fonts.googleapis.com','https://accounts.google.com','https://cdn.jsdelivr.net','https://cdnjs.cloudflare.com'],
+    fontSrc:["'self'",'data:','https://fonts.gstatic.com','https://cdn.jsdelivr.net','https://cdnjs.cloudflare.com'],
+    imgSrc:["'self'",'data:','blob:','https:'],
+    frameSrc:['https://accounts.google.com'],
+    connectSrc:["'self'",'https://accounts.google.com','https://justfaibackend.vercel.app','wss://justfaibackend.vercel.app'],
+  }},
+});
+for(const portal of ['client','freelancer']){
+  const mount='/mobile/'+portal;
+  const directory=path.join(__dirname,'mobile-web',portal);
+  app.use(mount,mobileSecurity,express.static(directory,{redirect:false}));
+  app.get(mount+'/{*route}',(req,res,next)=>{
+    if(path.extname(req.params.route?.at(-1)||''))return next();
+    res.sendFile(path.join(directory,'index.html'),error=>{if(error)next(error);});
+  });
+}
 app.use(require('helmet')({crossOriginResourcePolicy:{policy:'cross-origin'}}));
 app.use(cors(require('./src/config/cors').options));
 app.use(express.json({limit:'1mb'}));
 app.use(cookieParser());
 app.use((req,res,next)=>['GET','HEAD','OPTIONS'].includes(req.method) && !req.path.endsWith('/logout') ? next() : require('./src/middlewares/workOrigin.middleware')(req,res,next));
 app.get('/api/ready',async(req,res)=>{
-  const database=require('./src/config/db').mongoose.connection.readyState===1;
+  const database=await connectDB().then(()=>true,()=>false);
   const redis=await require('./src/config/redis').pingRedis()!==null;
   const ready=database && (process.env.NODE_ENV!=='production' || redis);
   res.status(ready?200:503).json({success:ready,database,redis});

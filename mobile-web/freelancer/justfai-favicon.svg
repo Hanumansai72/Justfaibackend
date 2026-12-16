@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">Justfai favicon</title>
+  <desc id="desc">A compact Justfai jf connection monogram in purple and white.</desc>
+  <rect width="64" height="64" rx="14" fill="#0A0910"/>
+  <path d="M19 15h13v24.5c0 6.2-3.8 9.5-10.4 9.5H17V39h3.2c1.9 0 2.8-.9 2.8-2.8V23h-4z" fill="#8B5CF6"/>
+  <circle cx="25.5" cy="12" r="4" fill="#A855F7"/>
+  <path d="M35 17c0-3.3 2.4-5 6-5h9v8h-7c-1.1 0-2 .7-2 2v3h8v8h-8v16H31V25l6-4z" fill="#FFFFFF"/>
+  <path d="M30 25h9" stroke="#8B5CF6" stroke-width="3" stroke-linecap="round"/>
+</svg>

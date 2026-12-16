@@ -1,0 +1,1 @@
+"use strict";(globalThis.webpackChunkfreelancers||=[]).push([[26],{6495(e,s,a){a.r(s),a.d(s,{default:()=>c});a(9950);var l=a(8096),r=a(9486),n=a(9769),t=a(4414);function c(e){let{mode:s="wallet"}=e;return(0,t.jsxs)(t.Fragment,{children:[(0,t.jsx)(n.A,{}),(0,t.jsx)("div",{className:"fp-standalone",children:(0,t.jsx)(l.Ay,{service:r.A,mode:s})})]})}}}]);

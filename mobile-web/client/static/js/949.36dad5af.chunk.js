@@ -1,0 +1,1 @@
+"use strict";(globalThis.webpackChunkclients=globalThis.webpackChunkclients||[]).push([[949],{1322(e,l,s){s.r(l),s.d(l,{default:()=>i});s(9950);var t=s(8096),a=s(3497),c=s(4414);function i(e){let{mode:l="wallet"}=e;return(0,c.jsx)(t.Ay,{service:a.A,mode:l})}}}]);
