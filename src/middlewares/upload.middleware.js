@@ -1,29 +1,3 @@
-const multer = require("multer");
-
-// Use memory storage for fast in-memory buffer processing (e.g. PDF parsing)
-const storage = multer.memoryStorage();
-
-const fileFilter = (req, file, cb) => {
-  const allowedMimeTypes = [
-    "application/pdf",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "text/plain",
-  ];
-
-  if (allowedMimeTypes.includes(file.mimetype) || file.originalname.match(/\.(pdf|doc|docx|txt)$/i)) {
-    cb(null, true);
-  } else {
-    cb(new Error("Invalid file type. Only PDF, DOC, DOCX, and TXT files are allowed."), false);
-  }
-};
-
-const upload = multer({
-  storage,
-  limits: {
-    fileSize: 10 * 1024 * 1024, // 10MB limit
-  },
-  fileFilter,
-});
-
-module.exports = upload;
+const multer=require('multer');
+module.exports=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1,fields:2,parts:3,fieldSize:100},
+ fileFilter(req,file,next){if(!/\.(pdf|txt)$/i.test(file.originalname))return next(Object.assign(new Error('Invalid file type. Upload PDF or TXT.'),{status:400}));next(null,true);}});

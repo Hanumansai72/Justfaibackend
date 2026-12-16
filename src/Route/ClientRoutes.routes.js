@@ -3,11 +3,14 @@ const { body } = require("express-validator");
 const { validateRequest } = require("../middlewares/validate.middleware");
 const ratelimiter = require("../middlewares/RateLimiter.middleware");
 const authenticate = require("../middlewares/Auth.middleware");
+const projectCreationOrigin = require('../middlewares/projectCreationOrigin.middleware');
+const { updateProject, deleteProject, restoreProject } = require('../controllers/Client/ClientProjectManagement.controller');
 const {
   clientSignup,
   clientLogin,
   clientLogout,
   clientGoogleLogin,
+  clientGoogleSignup,
   getprofile,
   updateProfile,
   changePassword,
@@ -35,6 +38,13 @@ const {
   Update_Application_Status,
 } = require("../controllers/Freelancer");
 const router = express.Router();
+const authRate=require('../middlewares/authRate.middleware');
+router.use(['/login','/register','/signup','/google-login','/google-signup'],authRate);
+const work = require('../controllers/WorkWorkflow.controller');
+router.use(require('../middlewares/portalAccess.middleware')('CLIENT'));
+router.use('/finance',require('./Finance.routes'));
+router.use('/push', require('./Push.routes'));
+router.post('/google-signup', ratelimiter, clientGoogleSignup);
 
 // Registration routes (/signup and /register)
 router.post(
@@ -88,10 +98,14 @@ router.put("/profile", ratelimiter, authenticate, updateProfile);
 router.put("/change-password", ratelimiter, authenticate, changePassword);
 
 // Protected Project routes
-router.post("/postproject", ratelimiter, authenticate, createProject);
+router.post("/postproject", ratelimiter, authenticate, projectCreationOrigin, require("../middlewares/projectDocuments.middleware"), createProject);
 router.post("/addmilestone/:projectId", ratelimiter, authenticate, addMilestone);
+router.get('/financial-overview',ratelimiter,authenticate,require('../controllers/Client/ClientFinancial.controller').overview);
 router.get("/getprojects", ratelimiter, authenticate, getallproject);
 router.get("/getproject/:projectId", ratelimiter, authenticate, getprojectbyid);
+router.patch('/projects/:projectId', ratelimiter, authenticate, projectCreationOrigin, updateProject);
+router.delete('/projects/:projectId', ratelimiter, authenticate, projectCreationOrigin, deleteProject);
+router.patch('/projects/:projectId/restore', ratelimiter, authenticate, projectCreationOrigin, restoreProject);
 router.put("/projects/:projectId/terms", ratelimiter, authenticate, updateProjectTerms);
 router.put("/projects/terms", ratelimiter, authenticate, updateProjectTerms);
 
@@ -99,8 +113,17 @@ router.put("/projects/terms", ratelimiter, authenticate, updateProjectTerms);
 router.get("/milestone-history", ratelimiter, authenticate, getMilestoneHistory);
 router.get("/milestone/:projectId/:milestoneId", ratelimiter, authenticate, getMilestoneDetails);
 router.get("/milestone", ratelimiter, authenticate, getMilestoneDetails);
-router.put("/milestones/:projectId/:milestoneId/status", ratelimiter, authenticate, updateMilestoneStatus);
-router.put("/milestones/status", ratelimiter, authenticate, updateMilestoneStatus);
+router.get('/work/projects', ratelimiter, authenticate, work.listProjects);
+router.get('/work/projects/:projectId', ratelimiter, authenticate, work.projectDetail);
+router.post('/work/projects/:projectId/agreement/sign',ratelimiter,authenticate,projectCreationOrigin,work.sign);
+router.get('/work/projects/:projectId/agreement/pdf',ratelimiter,authenticate,work.agreementPdf);
+router.post('/work/projects/:projectId/milestones/:milestoneId/extensions/review',ratelimiter,authenticate,projectCreationOrigin,work.extensionReview);
+router.post('/work/projects/:projectId/milestones/:milestoneId/changes',ratelimiter,authenticate,projectCreationOrigin,work.changeRequest);
+router.post('/work/projects/:projectId/milestones/:milestoneId/changes/review',ratelimiter,authenticate,projectCreationOrigin,work.changeReview);
+router.get('/work/projects/:projectId/documents/:assetId',ratelimiter,authenticate,work.projectDocument);
+router.get('/work/deliveries/:submissionId/files/:assetId', ratelimiter, authenticate, work.download);
+router.put("/milestones/:projectId/:milestoneId/status", ratelimiter, authenticate, projectCreationOrigin, updateMilestoneStatus);
+router.put("/milestones/status", ratelimiter, authenticate, projectCreationOrigin, updateMilestoneStatus);
 
 // Protected Client Notification routes
 router.get("/notifications", ratelimiter, authenticate, getClientNotifications);
@@ -112,4 +135,5 @@ router.put("/notifications/read-all", ratelimiter, authenticate, markAllNotifica
 router.get("/get_freelancers", find_all_freelancers);
 router.get("/get_freelancer/:freelancerId", find_freelancer_by_id);
 
+router.post('/projects/:projectId/review',ratelimiter,authenticate,projectCreationOrigin,require('../controllers/Matching.controller').review);
 module.exports = router;

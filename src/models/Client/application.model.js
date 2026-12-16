@@ -30,7 +30,7 @@ const ApplicationTrackerSchema = new mongoose.Schema(
         currency: {
             type: String,
             enum: ["USD", "INR"],
-            default: "USD"
+            default: "INR"
         },
         duration: {
             type: String,
@@ -53,6 +53,15 @@ const ApplicationTrackerSchema = new mongoose.Schema(
             enum: ["APPLIED", "VIEWED", "SHORTLISTED", "ACCEPTED", "REJECTED", "WITHDRAWN"],
             default: "APPLIED"
         },
+        viewedAt: { type: Date, default: null },
+        acceptedAt: { type: Date, default: null },
+        rejectedAt: { type: Date, default: null },
+        withdrawnAt: { type: Date, default: null },
+        signedAt: { type: Date, default: null },
+        clientSignedAt: { type: Date, default: null },
+        agreementCompletedAt: { type: Date, default: null },
+        agreementSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
+        agreementText: { type: String, default: '' },
         termsAgreed: {
             type: Boolean,
             default: false
@@ -75,6 +84,7 @@ const ApplicationTrackerSchema = new mongoose.Schema(
     }
 );
 
+ApplicationTrackerSchema.index({ projectId: 1, status: 1, freelancerId: 1 });
 const ApplicationTracker = mongoose.model("ApplicationTracker", ApplicationTrackerSchema);
 
 module.exports = ApplicationTracker;

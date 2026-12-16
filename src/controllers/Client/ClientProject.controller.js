@@ -1,3 +1,4 @@
+const {paginate}=require('../../services/listPagination.service');
 const mongoose = require("mongoose");
 const Project = require("../../models/Client/Project.model");
 const Client = require("../../models/Client/Client.model");
@@ -6,35 +7,43 @@ const ApplicationTracker = require("../../models/Client/application.model");
 const NotificationService = require("../../services/notification.service");
 const jwt = require("jsonwebtoken");
 const { getCache, setCache, delCache } = require("../../config/redis");
+const { createHash } = require('node:crypto');
+const documentStorage = require('../../services/deliveryFiles.service');
+const { validateProjectCreation, ProjectInputError } = require('../../validation/projectCreation');
 
 
 /**
  * Create a new Client Project
  */
 async function createProject(req, res) {
+  let client;
+  let requestKey;
+  let requestHash;
+  let uploadedDocuments = [];
+  let documentsCommitted = false;
   try {
-    const {
-      title,
-      category,
-      description,
-      skills,
-      currency,
-      Budget,
-      Negotable,
-      termsType,
-      customTerms,
-      deliverables,
-      milestones,
-      status,
-    } = req.body;
-
     const userId = req.user?.id || req.user?._id;
     if (!userId) {
       return res.status(401).json({ message: "Unauthorized. Client ID not found in token." });
     }
+    if (req.user?.role !== 'CLIENT') return res.status(403).json({ message:'Only client accounts can create projects.' });
+
+    const pdrFiles = req.files?.pdr || [];
+    const referenceFiles = req.files?.references || [];
+    if(pdrFiles.length !== 1 || !/\.(pdf|docx)$/i.test(pdrFiles[0].originalname)) return res.status(400).json({message:'Upload one required PDR document as PDF or DOCX.'});
+    const documentFiles = [...pdrFiles,...referenceFiles];
+    documentStorage.validate(documentFiles);
+    const fundingPlan=req.body.fundingPlan;
+    if(!['full','milestone'].includes(fundingPlan))return res.status(400).json({message:'Choose first milestone or full-project demo funding.'});
+    const projectInput = validateProjectCreation(req.body, {requirePdr:false});
+    if(!['INR','USD'].includes(projectInput.currency))return res.status(400).json({message:'Demo project funding supports INR and USD.'});
+    requestKey = req.headers?.['idempotency-key'];
+    if(!requestKey)return res.status(400).json({message:'A creation request key is required for funded publishing.'});
+    if (requestKey !== undefined && (typeof requestKey !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/.test(requestKey))) return res.status(400).json({ message:'Invalid creation request key.' });
+    requestHash = createHash('sha256').update(JSON.stringify([projectInput,fundingPlan])).update(JSON.stringify(documentFiles.map(file => [file.originalname,file.mimetype,createHash('sha256').update(file.buffer).digest('hex')]))).digest('hex');
 
     // Locate client by User ID or Email
-    let client = await Client.findById(userId);
+    client = await Client.findById(userId);
     if (!client && req.user?.email) {
       client = await Client.findOne({ email: req.user.email });
     }
@@ -43,77 +52,71 @@ async function createProject(req, res) {
       return res.status(404).json({ message: "Client profile not found. Please log in again." });
     }
 
-    if (!title || !title.trim()) {
-      return res.status(400).json({ message: "Project title is required." });
+    if (client.status !== 'ACTIVE') return res.status(403).json({message:'This client account cannot create projects.'});
+    if (requestKey) {
+      await Project.init();
+      const existing = await Project.findOne({clientId:client._id, creationRequestKey:requestKey}).select('+creationRequestHash');
+      if (existing) {
+        if (existing.creationRequestHash !== requestHash) return res.status(409).json({message:'This creation request was already used with different project data.'});
+        const persisted = existing.toObject(); delete persisted.creationRequestHash; delete persisted.creationRequestKey; for(const key of ['jobMatchState','jobMatchCursor','jobMatchLease','jobMatchLeaseUntil'])delete persisted[key];
+        return res.status(200).json({message:'Project already created', project:persisted, replayed:true});
+      }
     }
 
-    if (!description || !description.trim()) {
-      return res.status(400).json({ message: "Project description is required." });
-    }
-
-    const budgetNum = parseFloat(Budget);
-    if (isNaN(budgetNum) || budgetNum <= 0) {
-      return res.status(400).json({ message: "Valid project budget is required." });
-    }
-
-    // Normalize skills to string array
-    let parsedSkills = [];
-    if (Array.isArray(skills)) {
-      parsedSkills = skills.map((s) => String(s).trim()).filter(Boolean);
-    } else if (typeof skills === "string") {
-      parsedSkills = skills.split(",").map((s) => s.trim()).filter(Boolean);
-    }
-
-    const newProject = await Project.create({
+    uploadedDocuments = await documentStorage.upload(documentFiles, {folder:'justfai-project-documents'});
+    let newProject;const session=await mongoose.startSession();
+    try{await session.withTransaction(async()=>{
+    [newProject] = await Project.create([{
+      ...projectInput,
+      pdrDocument:uploadedDocuments[0],
+      referenceFiles:uploadedDocuments.slice(1),
       clientId: client._id,
-      title: title.trim(),
-      category: category || "Web Development",
-      description: description.trim(),
-      skills: parsedSkills,
-      currency: currency || "USD",
-      Budget: budgetNum,
-      Negotable: Negotable !== undefined ? Boolean(Negotable) : true,
-      pricingType: "milestone",
-      termsType: termsType || "COMPANY_DEFINED",
-      customTerms: customTerms || "",
-      deliverables: Array.isArray(deliverables) ? deliverables : [],
-      milestones: Array.isArray(milestones) ? milestones : [],
-      status: status || "Active",
-      escrowLocked: budgetNum,
-    });
+      status: 'Active',financePolicyVersion:'demo-finance-v1',
+      jobMatchState:projectInput.skills.length ? 'pending' : 'none',
+      escrowLocked: 0,
+      ...(requestKey ? {creationRequestKey:requestKey, creationRequestHash:requestHash} : {}),
+    }],{session});
+    await require('../../services/finance.service').reserveNew(req.user,newProject,fundingPlan,session);
+    });}finally{await session.endSession();}
 
+    documentsCommitted = true;
     // Targeted cache invalidation for client projects
-    await delCache(`projects:client:${client._id}`);
+    try { await delCache(`projects:client:${client._id}`); } catch { console.warn('Project created; cache invalidation pending.'); }
 
-    // Notify matching freelancers asynchronously based on required skills
-    NotificationService.notifySkillMatchedJobPost(newProject).catch((err) => {
-      console.error("Failed to notify freelancers of new matching job:", err);
-    });
-
+    const persisted = newProject.toObject();
+    if(persisted.pdrDocument) delete persisted.pdrDocument.publicId;
+    (persisted.referenceFiles || []).forEach(file => delete file.publicId); delete persisted.creationRequestHash; delete persisted.creationRequestKey; for(const key of ['jobMatchState','jobMatchCursor','jobMatchLease','jobMatchLeaseUntil'])delete persisted[key];
     res.status(201).json({
       message: "Project posted successfully",
-      project: newProject,
+      project: persisted,
     });
 
   } catch (err) {
-    console.error("CREATE PROJECT ERROR:", err);
-    res.status(500).json({ message: err.message || "Failed to create project" });
+    if(uploadedDocuments.length && !documentsCommitted && !err.hasErrorLabel?.('UnknownTransactionCommitResult')) await documentStorage.remove(uploadedDocuments);
+    if ([400,403,409,503].includes(err.status)) return res.status(err.status).json({message:err.message});
+    if (err instanceof ProjectInputError) return res.status(400).json({message:err.message});
+    if (err.code === 11000 && requestKey && client) {
+      try {
+        const existing = await Project.findOne({clientId:client._id, creationRequestKey:requestKey}).select('+creationRequestHash');
+        if (existing?.creationRequestHash === requestHash) {
+          const persisted = existing.toObject(); delete persisted.creationRequestHash; delete persisted.creationRequestKey; for(const key of ['jobMatchState','jobMatchCursor','jobMatchLease','jobMatchLeaseUntil'])delete persisted[key];
+          return res.status(200).json({message:'Project already created', project:persisted, replayed:true});
+        }
+        return res.status(409).json({message:'This creation request conflicts with an existing submission.'});
+      } catch {
+        console.error('CREATE PROJECT ERROR: Duplicate submission lookup unavailable.');
+        return res.status(500).json({message:'Unable to confirm project creation. Check your projects before retrying.'});
+      }
+    }
+    console.error('CREATE PROJECT ERROR:', err.name || 'Error');
+    res.status(500).json({ message: 'Unable to create project. Please try again.' });
   }
 }
 
 /**
  * Get all Freelancers for Client Directory
  */
-async function get_all_freelancers(req, res) {
-  try {
-    const FreelancerSchema = Freelancer.Schema || Freelancer;
-    const freelancers = await FreelancerSchema.find().populate("userId", "email phone role status");
-    res.status(200).json({ success: true, freelancers: freelancers || [] });
-  } catch (err) {
-    console.error("GET FREELANCERS ERROR:", err);
-    res.status(500).json({ success: false, message: err.message });
-  }
-}
+const get_all_freelancers=require('./ClientTalent.controller').find_all_freelancers;
 
 /**
  * Get all Projects posted by the Client
@@ -126,89 +129,63 @@ async function getallproject(req, res) {
       client = await Client.findOne({ email: req.user.email });
     }
 
-    const clientIdStr = client ? String(client._id) : (userId ? String(userId) : "all");
-    const cacheKey = `projects:client:${clientIdStr}`;
-
-    // Safe Redis cache lookup
-    const cachedProjects = await getCache(cacheKey);
-    if (cachedProjects) {
-      return res.status(200).json({ projects: cachedProjects, fromCache: true });
+    if (!client || client.status !== 'ACTIVE' || req.user.role !== 'CLIENT') return res.status(403).json({ message: 'Active client account required.' });
+    // Read current owner-scoped state so deletion and edits are reflected immediately.
+    const query={clientId:client._id,deletedAt:req.query.deleted==='true' ? {$ne:null} : null};
+    if(req.query.projectId && req.query.projectId!=='all') {
+      if(!mongoose.Types.ObjectId.isValid(req.query.projectId))return res.status(400).json({success:false,message:'Invalid project ID.'});
+      query._id=req.query.projectId;
     }
+    if(req.query.status && req.query.status!=='All' && req.query.status!=='Deleted') {
+      if(!['Active','Hiring','Awaiting Review','Completed','Paused','Archived','Draft','Disputed'].includes(req.query.status))return res.status(400).json({success:false,message:'Invalid project filter.'});
+      query.$expr={$eq:[require('../../services/listPagination.service').projectListStatus,req.query.status]};
+    }
+    if(req.query.search)query.title={$regex:String(req.query.search).trim().slice(0,200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'};
+    const selector=req.query.projection==='selector';
+    let rows=Project.find(query).sort({createdAt:-1,_id:-1});
+    if(selector)rows=rows.select('_id title');
+    const {records:projects,pagination}=await paginate(rows,req.query,()=>Project.countDocuments(query));
 
-    const query = client ? { clientId: client._id } : {};
-    const projects = await Project.find(query).sort({ createdAt: -1 });
-
-    // Cache results for 120 seconds
-    await setCache(cacheKey, projects, 120);
-
-    res.status(200).json({ projects });
+    res.status(200).json({ projects,pagination });
   } catch (err) {
-    console.error("GET ALL PROJECTS ERROR:", err);
-    res.status(500).json({ message: err.message });
+    console.error('GET ALL PROJECTS ERROR:', err.name || 'Error');
+    res.status(500).json({ message: 'Unable to load projects.' });
   }
 }
 
 /**
  * Get Applications submitted to Client's Projects (Excludes WITHDRAWN applications)
  */
-async function Get_Applications(req, res) {
+async function Get_Applications(req,res) {
   try {
-    let clientId = null;
-
-    const token = req.cookies?.token;
-
-    if (token) {
-      try {
-        const decoded = jwt.verify(
-          token,
-          process.env.JWT_SECRET || "JUSTFAI"
-        );
-
-        if (decoded?.role === "CLIENT") {
-          clientId = decoded.id;
-        }
-      } catch (err) {
-        console.warn("Invalid token:", err.message);
-      }
+    if(req.user?.role!=='CLIENT')return res.status(403).json({success:false,message:'Client access required.'});
+    const owner=await Client.findById(req.user.id);
+    if(!owner || owner.status!=='ACTIVE')return res.status(403).json({success:false,message:'Client access restricted.'});
+    const {page,limit,skip}=require('../../services/listPagination.service').pageOptions(req.query);
+    const scope={'ownedProject.clientId':new mongoose.Types.ObjectId(owner._id),'ownedProject.deletedAt':null};
+    if(req.query.projectId){
+      if(!mongoose.Types.ObjectId.isValid(req.query.projectId) || !await Project.findOne({_id:req.query.projectId,clientId:owner._id,deletedAt:null}))return res.status(404).json({success:false,message:'Project not found.'});
+      scope.projectId=new mongoose.Types.ObjectId(req.query.projectId);
     }
-
-    const query = {
-      status: { $ne: "WITHDRAWN" }
-    };
-
-    if (req.query.projectId && mongoose.Types.ObjectId.isValid(req.query.projectId)) {
-      query.projectId = req.query.projectId;
-    }
-
-    if (req.query.status && req.query.status !== "WITHDRAWN") {
-      query.status = req.query.status;
-    }
-
-    const applications = await ApplicationTracker.find(query)
-      .populate("projectId")
-      .populate(
-        "clientId",
-        "fullName name email phonenumber companyName"
-      )
-      .populate(
-        "freelancerId",
-        "displayName headline profilePhoto hourlyRate rating skills"
-      )
-      .sort({ createdAt: -1 });
-
-    return res.status(200).json({
-      success: true,
-      applications
-    });
-
-  } catch (err) {
-    console.error("GET APPLICATIONS ERROR:", err);
-
-    return res.status(500).json({
-      success: false,
-      message: err.message
-    });
-  }
+    const status=req.query.status;
+    if(status && !['ALL','APPLIED','VIEWED','SHORTLISTED','ACCEPTED','REJECTED','CLOSED'].includes(status))return res.status(400).json({success:false,message:'Invalid application status.'});
+    const filter=status && status!=='ALL' ? {status:status==='CLOSED' ? {$in:['REJECTED','WITHDRAWN']} : status} : {};
+    const search=String(req.query.search || '').trim().slice(0,200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    if(search)filter.$or=['freelancerId.displayName','freelancerId.headline','freelancerId.skills.name','projectId.title'].map(field=>({[field]:{$regex:search,$options:'i'}}));
+    const sort=req.query.sort==='bid-low' ? {bidamount:1,_id:1} : req.query.sort==='name' ? {'freelancerId.displayName':1,_id:1} : {createdAt:-1,_id:-1};
+    const pipeline=[{$match:{status:{$ne:'WITHDRAWN'}}},
+      {$lookup:{from:Project.collection?.name || 'projects',localField:'projectId',foreignField:'_id',pipeline:[{$project:{title:1,Budget:1,currency:1,status:1,clientId:1,deletedAt:1}}],as:'ownedProject'}},
+      {$unwind:'$ownedProject'},{$match:scope},
+      {$lookup:{from:Freelancer.Schema?.collection?.name || 'freelancers',localField:'freelancerId',foreignField:'_id',pipeline:[{$project:{displayName:1,headline:1,profilePhoto:1,hourlyRate:1,skills:1,city:1,country:1}}],as:'talent'}},
+      {$set:{projectId:'$ownedProject',freelancerId:{$arrayElemAt:['$talent',0]}}},{$unset:['ownedProject','talent']},
+      {$facet:{rows:[{$match:filter},{$sort:sort},{$skip:skip},{$limit:limit}],total:[{$match:filter},{$count:'total'}],counts:[{$group:{_id:'$status',count:{$sum:1}}}]}}
+    ];
+    const [result]=await ApplicationTracker.aggregate(pipeline);
+    const applications=result?.rows || [],total=result?.total[0]?.total || 0;
+    const matches=await require('../../services/matching.service').forPairs(applications.map(application=>({projectId:application.projectId,freelancerId:application.freelancerId,application:{bidamount:application.bidamount,currency:application.currency}})));
+    applications.forEach((application,index)=>{application.match=matches[index];});
+    return res.json({success:true,applications,counts:Object.fromEntries((result?.counts || []).map(row=>[row._id,row.count])),pagination:{page,limit,total,totalPages:Math.max(1,Math.ceil(total/limit)),hasMore:skip+applications.length<total}});
+  } catch {return res.status(500).json({success:false,message:'Unable to load applications. Please try again.'});}
 }
 
 /**
@@ -217,58 +194,25 @@ async function Get_Applications(req, res) {
 async function getprojectbyid(req, res) {
   try {
     const { projectId } = req.params;
-    let project = null;
-
-    // Check Redis cache if valid ObjectId
-    const isObjectId = projectId && mongoose.Types.ObjectId.isValid(projectId);
-    if (isObjectId) {
-      const cached = await getCache(`project:${projectId}`);
-      if (cached) {
-        return res.status(200).json({ project: cached, fromCache: true });
-      }
+    if (req.user.role !== 'CLIENT') return res.status(403).json({ message: 'Client account required.' });
+    const client = await Client.findById(req.user.id || req.user._id);
+    if (!client || client.status !== 'ACTIVE') return res.status(403).json({ message: 'Active client account required.' });
+    const query = { clientId: client._id, deletedAt: null };
+    if (projectId && projectId !== 'latest') {
+      if (mongoose.Types.ObjectId.isValid(projectId)) query._id = projectId;
+      else query.title = projectId;
     }
-
-    if (isObjectId) {
-      project = await Project.findById(projectId)
-        .populate("clientId", "fullName email companyName")
-        .populate("hiredFreelancerId");
-    }
-
-    if (!project && projectId && projectId !== "latest") {
-      project = await Project.findOne({
-        $or: [
-          { title: new RegExp(projectId, "i") },
-          ...(mongoose.Types.ObjectId.isValid(projectId) ? [{ _id: projectId }] : []),
-        ],
-      })
-        .populate("clientId", "fullName email companyName")
-        .populate("hiredFreelancerId");
-    }
-
-    // Fallback: fetch latest project for this authenticated client
-    if (!project) {
-      const userId = req.user?.id || req.user?._id;
-      if (userId) {
-        project = await Project.findOne({ clientId: userId })
-          .sort({ createdAt: -1 })
-          .populate("clientId", "fullName email companyName")
-          .populate("hiredFreelancerId");
-      }
-    }
+    const project = await Project.findOne(query).sort({ createdAt: -1 })
+      .populate('clientId', 'fullName email companyName').populate('hiredFreelancerId');
 
     if (!project) {
       return res.status(404).json({ message: "Project not found" });
     }
 
-    // Cache project for 300 seconds
-    if (project._id) {
-      await setCache(`project:${project._id}`, project, 300);
-    }
-
     res.status(200).json({ project });
   } catch (err) {
     console.error("GET PROJECT BY ID ERROR:", err);
-    res.status(500).json({ message: err.message });
+    res.status(500).json({ message: 'Unable to load project.' });
   }
 }
 
@@ -277,8 +221,16 @@ async function getprojectbyid(req, res) {
  */
 async function addMilestone(req, res) {
   try {
+    if (req.user?.role !== 'CLIENT') return res.status(403).json({success:false,message:'Client account required.'});
+    const client = await Client.findById(req.user.id);
+    if (!client || client.status !== 'ACTIVE') return res.status(403).json({success:false,message:'Active client account required.'});
     const { projectId } = req.params;
     const { title, description, amount, dueDate } = req.body;
+    if (!mongoose.Types.ObjectId.isValid(projectId)) return res.status(400).json({success:false,message:'Invalid project reference.'});
+    const owned = await Project.findOne({_id:projectId,clientId:client._id,deletedAt:null});
+    if (!owned) return res.status(404).json({success:false,message:'Project not found.'});
+    if (owned.hiredFreelancerId || owned.escrowLocked || owned.escrowReleased || owned.milestones.some(m=>!['PENDING','upcoming'].includes(m.status))) return res.status(409).json({success:false,message:'Milestone scope is locked after hiring or funding.'});
+    if (typeof title !== 'string' || !title.trim() || title.length>150 || (description != null && (typeof description !== 'string' || description.length>10000)) || !Number.isFinite(Number(amount)) || Number(amount)<=0 || owned.milestones.length>=100 || owned.milestones.reduce((sum,m)=>sum+Math.round(m.amount*100),0)+Math.round(Number(amount)*100)>Math.round(owned.Budget*100) || (dueDate && !Number.isFinite(Date.parse(dueDate)))) return res.status(400).json({success:false,message:'Enter valid milestone details within the project budget.'});
 
     const milestone = {
       title,
@@ -288,16 +240,17 @@ async function addMilestone(req, res) {
       status: "PENDING",
     };
 
-    const project = await Project.findByIdAndUpdate(
-      projectId,
+    const project = await Project.findOneAndUpdate(
+      {_id:projectId,clientId:client._id,deletedAt:null,updatedAt:owned.updatedAt,hiredFreelancerId:null},
       { $push: { milestones: milestone } },
-      { new: true }
+      { new: true,runValidators:true }
     );
 
     if (!project) {
       return res.status(404).json({ message: "Project not found" });
     }
 
+    documentsCommitted = true;
     // Targeted cache invalidation
     await delCache(`project:${projectId}`);
     if (project.clientId) {
@@ -310,186 +263,15 @@ async function addMilestone(req, res) {
     });
   } catch (err) {
     console.error("ADD MILESTONE ERROR:", err);
-    res.status(500).json({ message: err.message });
+    res.status(500).json({ message: "Unable to process this request. Please retry." });
   }
 }
 
 /**
  * Update Milestone Status (Approve & Release payment, Request Revision)
  */
-async function updateMilestoneStatus(req, res) {
-  try {
-    const { projectId, milestoneId } = req.params;
-    const { status, rating, reviewText, comment } = req.body;
-    const userId = req.user?.id || req.user?._id;
+const { updateMilestoneStatus, getMilestoneDetails } = require('./ClientMilestone.controller');
 
-    let project = null;
-    if (projectId && projectId !== "latest" && mongoose.Types.ObjectId.isValid(projectId)) {
-      project = await Project.findById(projectId).populate("hiredFreelancerId");
-    }
-
-    if (!project) {
-      project = await Project.findOne({ clientId: userId }).sort({ createdAt: -1 }).populate("hiredFreelancerId");
-    }
-
-    if (!project) {
-      return res.status(404).json({ success: false, message: "Project not found" });
-    }
-
-    // Find milestone by ID or index
-    let milestone = null;
-    if (project.milestones && project.milestones.length > 0) {
-      milestone = project.milestones.id ? project.milestones.id(milestoneId) : null;
-      if (!milestone) {
-        milestone = project.milestones.find(
-          (m, idx) => String(m._id) === String(milestoneId) || String(idx) === String(milestoneId)
-        );
-      }
-    }
-
-    if (!milestone) {
-      if (project.milestones && project.milestones.length > 0) {
-        milestone = project.milestones[0];
-      } else {
-        return res.status(404).json({ success: false, message: "Milestone not found" });
-      }
-    }
-
-    if (status) {
-      milestone.status = status;
-    }
-
-    // If released or approved, update escrow tracking
-    if (status === "APPROVED" || status === "RELEASED") {
-      const releaseAmount = Number(milestone.amount) || 0;
-      project.escrowReleased = (Number(project.escrowReleased) || 0) + releaseAmount;
-      project.escrowLocked = Math.max(0, (Number(project.escrowLocked) || Number(project.Budget) || 0) - releaseAmount);
-
-      const allDone = project.milestones.every(
-        (m) => m.status === "APPROVED" || m.status === "RELEASED" || m.status === "completed"
-      );
-      if (allDone) {
-        project.status = "COMPLETED";
-      }
-    }
-
-    // Save review if rating provided
-    if (rating && project.hiredFreelancerId) {
-      try {
-        const ReviewModel = require("../../models/Freelancer/Review.model");
-        await ReviewModel.create(project.hiredFreelancerId._id || project.hiredFreelancerId, {
-          clientId: userId,
-          rating: parseFloat(rating),
-          comment: reviewText || comment || "",
-        });
-      } catch (revErr) {
-        console.warn("Milestone review error:", revErr.message);
-      }
-    }
-
-    await project.save();
-
-    await delCache(`project:${project._id}`);
-    await delCache(`projects:client:${userId}`);
-
-    // Notify freelancer
-    if (project.hiredFreelancerId) {
-      const isApproved = status === "RELEASED" || status === "APPROVED";
-      NotificationService.createNotification({
-        recipientFreelancerId: project.hiredFreelancerId._id || project.hiredFreelancerId,
-        type: "milestone",
-        title: isApproved ? "Milestone Payment Released! 💰" : "Milestone Revision Requested ⚠️",
-        description: isApproved
-          ? `Milestone "${milestone.title}" payment of $${milestone.amount} has been released.`
-          : `Client requested a revision on Milestone "${milestone.title}". ${comment || reviewText || ""}`,
-        tag: status.toLowerCase(),
-        metadata: {
-          projectId: project._id,
-          milestoneId: milestone._id,
-          amount: milestone.amount,
-          status,
-        },
-      }).catch((e) => console.error("Notification failed:", e.message));
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: `Milestone status updated to ${status}`,
-      milestone,
-      project,
-    });
-  } catch (err) {
-    console.error("UPDATE MILESTONE STATUS ERROR:", err);
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get detailed milestone info for review & inspection
- */
-async function getMilestoneDetails(req, res) {
-  try {
-    const { projectId, milestoneId } = req.params;
-    const userId = req.user?.id || req.user?._id;
-
-    let project = null;
-    if (projectId && projectId !== "latest" && mongoose.Types.ObjectId.isValid(projectId)) {
-      project = await Project.findById(projectId)
-        .populate("clientId", "fullName email companyName")
-        .populate("hiredFreelancerId");
-    }
-
-    if (!project) {
-      project = await Project.findOne({ clientId: userId })
-        .sort({ createdAt: -1 })
-        .populate("clientId", "fullName email companyName")
-        .populate("hiredFreelancerId");
-    }
-
-    if (!project) {
-      // As a fallback for demo/portal, find any active project
-      project = await Project.findOne({})
-        .sort({ createdAt: -1 })
-        .populate("clientId", "fullName email companyName")
-        .populate("hiredFreelancerId");
-    }
-
-    if (!project) {
-      return res.status(404).json({ success: false, message: "No project found" });
-    }
-
-    let milestone = null;
-    if (milestoneId && milestoneId !== "latest" && project.milestones?.length > 0) {
-      milestone = project.milestones.id ? project.milestones.id(milestoneId) : null;
-      if (!milestone) {
-        milestone = project.milestones.find(
-          (m, idx) => String(m._id) === String(milestoneId) || String(idx) === String(milestoneId)
-        );
-      }
-    }
-
-    if (!milestone && project.milestones?.length > 0) {
-      milestone =
-        project.milestones.find((m) => m.status === "SUBMITTED" || m.status === "PENDING" || m.status === "FUNDED") ||
-        project.milestones[0];
-    }
-
-    return res.status(200).json({
-      success: true,
-      project,
-      milestone,
-      milestones: project.milestones || [],
-      hiredFreelancer: project.hiredFreelancerId || null,
-    });
-  } catch (err) {
-    console.error("GET MILESTONE DETAILS ERROR:", err);
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get unified milestone completion and payment archive for the client
- */
 async function getMilestoneHistory(req, res) {
   try {
     const userId = req.user?.id || req.user?._id;
@@ -498,50 +280,22 @@ async function getMilestoneHistory(req, res) {
       client = await Client.findOne({ email: req.user.email });
     }
 
-    const query = client ? { clientId: client._id } : {};
-    if (req.query.projectId && mongoose.Types.ObjectId.isValid(req.query.projectId)) {
-      query._id = req.query.projectId;
-    }
-
-    const projects = await Project.find(query)
-      .populate("hiredFreelancerId", "displayName profilePhoto hourlyRate rating")
-      .sort({ updatedAt: -1 });
-
-    const history = [];
-    projects.forEach((proj) => {
-      if (Array.isArray(proj.milestones) && proj.milestones.length > 0) {
-        proj.milestones.forEach((m, idx) => {
-          history.push({
-            id: m._id,
-            milestoneId: m._id,
-            projectId: proj._id,
-            projectTitle: proj.title,
-            title: m.title,
-            phase: `Phase ${idx + 1}`,
-            amount: `$${(Number(m.amount) || 0).toLocaleString()} USD`,
-            rawAmount: Number(m.amount) || 0,
-            status: m.status || "PENDING",
-            date: m.dueDate
-              ? new Date(m.dueDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
-              : new Date(m.updatedAt || proj.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
-            score: "96%",
-            freelancer: proj.hiredFreelancerId,
-            deliverables: m.deliverables || (m.deliverable ? [m.deliverable] : []),
-          });
-        });
-      }
-    });
-
-    return res.status(200).json({
-      success: true,
-      count: history.length,
-      history,
-      projects: projects.map((p) => ({ id: p._id, title: p.title })),
-    });
-  } catch (err) {
-    console.error("GET MILESTONE HISTORY ERROR:", err);
-    return res.status(500).json({ success: false, message: err.message });
-  }
+    if (!client || client.status !== 'ACTIVE' || req.user?.role !== 'CLIENT') return res.status(403).json({success:false,message:'Active client account required.'});
+    const query={clientId:new mongoose.Types.ObjectId(client._id),deletedAt:null};
+    if(req.query.projectId){if(!mongoose.Types.ObjectId.isValid(req.query.projectId))return res.status(400).json({success:false,message:'Invalid project ID.'});query._id=new mongoose.Types.ObjectId(req.query.projectId);}
+    const {page,limit,skip}=require('../../services/listPagination.service').pageOptions(req.query);
+    const [result]=await Project.aggregate([{$match:query},{$unwind:{path:'$milestones',includeArrayIndex:'phaseIndex'}},
+      {$set:{amountCents:{$round:[{$multiply:[{$ifNull:['$milestones.amount',0]},100]},0]},released:{$or:[{$eq:['$milestones.status','RELEASED']},{$ne:[{$ifNull:['$milestones.releasedAt',null]},null]}]},currency:{$ifNull:['$currency','INR']}}},
+      {$facet:{rows:[{$sort:{'milestones.releasedAt':-1,updatedAt:-1,'milestones._id':-1}},{$skip:skip},{$limit:limit},
+        {$lookup:{from:Freelancer.Schema?.collection?.name || 'freelancers',localField:'hiredFreelancerId',foreignField:'_id',pipeline:[{$project:{displayName:1,profilePhoto:1}}],as:'freelancer'}},
+        {$project:{_id:0,id:'$milestones._id',milestoneId:'$milestones._id',projectId:'$_id',projectTitle:'$title',title:'$milestones.title',phaseIndex:1,rawAmount:{$divide:['$amountCents',100]},currency:1,status:'$milestones.status',date:{$ifNull:['$milestones.releasedAt',{$ifNull:['$milestones.dueDate','$updatedAt']}]},freelancer:{$arrayElemAt:['$freelancer',0]},deliverables:{$ifNull:['$milestones.deliverables',[]]}}}],
+        stats:[{$group:{_id:'$currency',totalCount:{$sum:1},releasedCount:{$sum:{$cond:['$released',1,0]}},releasedCents:{$sum:{$cond:['$released','$amountCents',0]}}}}]
+      }}]);
+    const stats=result?.stats || [],total=stats.reduce((sum,row)=>sum+row.totalCount,0);
+    const releasedCount=stats.reduce((sum,row)=>sum+row.releasedCount,0);
+    const history=(result?.rows || []).map(row=>({...row,phase:`Phase ${row.phaseIndex+1}`,amount:`${row.currency} ${row.rawAmount.toLocaleString('en-IN')}`,date:row.date ? new Date(row.date).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'}) : '—'}));
+    return res.json({success:true,count:total,history,currencyTotals:Object.fromEntries(stats.map(row=>[row._id,row.releasedCents/100])),summary:{totalCount:total,releasedCount,progressPercent:total ? Math.round(releasedCount/total*100) : 0},pagination:{page,limit,total,totalPages:Math.max(1,Math.ceil(total/limit)),hasMore:skip+history.length<total},projects:[...new Map(history.map(row=>[String(row.projectId),{id:row.projectId,title:row.projectTitle}])).values()]});
+  }catch{return res.status(500).json({success:false,message:'Unable to load milestone history. Please retry.'});}
 }
 
 /**
@@ -552,29 +306,33 @@ async function updateProjectTerms(req, res) {
     const { projectId } = req.params;
     const { termsType, customTerms, description, objective, deliverables, milestones, status } = req.body;
     const userId = req.user?.id || req.user?._id;
+    if (Object.keys(req.body || {}).some(key=>!['termsType','customTerms'].includes(key))) return res.status(400).json({success:false,message:'Use the project editor to change project scope. Workflow status is managed by the server.'});
 
-    let project = null;
-    if (projectId && projectId !== "latest" && mongoose.Types.ObjectId.isValid(projectId)) {
-      project = await Project.findById(projectId);
+    if (!userId || req.user?.role !== "CLIENT") {
+      return res.status(403).json({ success: false, message: "Client access required" });
     }
-
-    if (!project) {
-      project = await Project.findOne({ clientId: userId }).sort({ createdAt: -1 });
+    const owner = await Client.findById(userId);
+    if (!owner || owner.status !== 'ACTIVE') return res.status(403).json({success:false,message:'Active client account required.'});
+    if (projectId !== "latest" && !mongoose.Types.ObjectId.isValid(projectId)) {
+      return res.status(400).json({ success: false, message: "Invalid project reference" });
     }
+    if (termsType && !["CLIENT_DEFINED", "COMPANY_DEFINED"].includes(termsType)) {
+      return res.status(400).json({ success: false, message: "Invalid terms type" });
+    }
+    if (customTerms !== undefined && (typeof customTerms !== "string" || customTerms.length > 20000)) {
+      return res.status(400).json({ success: false, message: "Terms must be text of at most 20,000 characters" });
+    }
+    const query = { clientId: userId, deletedAt: null };
+    if (projectId !== "latest") query._id = projectId;
+    const project = await Project.findOne(query).sort({ createdAt: -1 });
 
     if (!project) {
       return res.status(404).json({ success: false, message: "Project not found" });
     }
 
-    if (termsType) project.termsType = termsType;
-    if (customTerms !== undefined) project.customTerms = customTerms;
-    if (description) project.description = description;
-    if (objective) project.description = objective;
-    if (Array.isArray(deliverables)) project.deliverables = deliverables;
-    if (Array.isArray(milestones) && milestones.length > 0) project.milestones = milestones;
-    if (status) project.status = status;
-
-    await project.save();
+    if (project.hiredFreelancerId || project.escrowLocked || project.escrowReleased) return res.status(409).json({success:false,message:'Accepted agreement terms are locked after hiring or funding.'});
+    const updated = await Project.findOneAndUpdate({_id:project._id,clientId:userId,deletedAt:null,updatedAt:project.updatedAt,hiredFreelancerId:null},{$set:{...(termsType ? {termsType} : {}),...(customTerms !== undefined ? {customTerms} : {})}},{new:true,runValidators:true});
+    if (!updated) return res.status(409).json({success:false,message:'This project changed. Refresh before saving terms.'});
 
     await delCache(`project:${project._id}`);
     await delCache(`projects:client:${userId}`);
@@ -582,11 +340,11 @@ async function updateProjectTerms(req, res) {
     return res.status(200).json({
       success: true,
       message: "Project terms and scope updated successfully",
-      project,
+      project:updated,
     });
   } catch (err) {
     console.error("UPDATE PROJECT TERMS ERROR:", err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: "Unable to process this request. Please retry." });
   }
 }
 

@@ -1,0 +1,40 @@
+# JustfAI demo financial workflow
+
+## Product flow
+New published projects carry demo-finance-v1. Funding, publication and the required private PDR persist in one MongoDB transaction. The client chooses first-milestone or full-project funding. The available server wallet balance excludes all already allocated funds. A failed reservation aborts publication. Upload cleanup preserves files on an unknown commit result; retries use the same creation request key.
+
+A hired bid must match currency and the published milestone budget; mismatches require a revised bid before acceptance. Both participants sign an immutable snapshot which includes the configured provision period and approval-based milestone progression. Both can download the agreement. Existing signed snapshots retain release-based timing.
+
+Freelancers may save early delivery drafts; official submission requires dual signatures, assigned ownership, sequential eligibility and a ledger funding allocation. Submitted versions retain private files and client feedback. Submission, revision, draft and milestone transitions also append immutable transaction-scoped workflow audit events. Approval accepts the current official version, starts its provision, and starts the next milestone deadline. It does not debit the client again, credit available freelancer money, or mark a bank payout. Completed work remains COMPLETED until all required allocations settle; final project state is CLOSED. Wallet withdrawal processing does not block project closure.
+
+## Financial authority
+All new amounts are integer minor units, grouped by INR/USD and DEMO environment. Wallet available, withdrawal processing and withdrawn buckets are server-owned projections of immutable, balanced journal entries. Allocations track FUNDED, PROVISION_HOLD, DISPUTE_HOLD, AVAILABLE, REFUNDED or SETTLED separately from work status. No GET creates a wallet or seed balance. Top-ups require a deliberate simulated UPI/card confirmation and never accept PAN, CVV, OTP or banking credentials.
+
+Use /wallet in both portals, /funding for top-ups, /withdraw in the freelancer portal and /disputes for participant case management. Existing Payments pages keep recorded history and link to the demo wallet. Dashboard wallet summaries load when reached. Ledger/dispute history is paged; project creation no longer downloads every project to calculate funding.
+
+Provision hours are configured with MILESTONE_PROVISION_PERIOD_HOURS (default 96, range 1–720). The signed snapshot freezes this value for that agreement. Approved and administratively awarded amounts keep approvedAt/provisionStartsAt/provisionEndsAt. The worker verifies project validity, accepted work, holds, account state and scoped disputes before transferring the allocation to available funds. Failed work retries and lease recovery use persisted deadlines, never a four-day setTimeout.
+
+## Disputes and cancellation
+Either participant can raise milestone or project disputes while funds remain eligible. Milestone disputes freeze that milestone; project disputes suspend project actions and freeze eligible unsettled allocations. Ordinary disputes at or after the provision boundary, or after settlement, are rejected. Evidence is private, MIME/signature validated, bounded to 20 files per case, participant authorized and signed for short-lived downloads. Claims are bounded to 100. Only the opposing participant may accept mutual cancellation. Approved or disputed amounts must settle before cancellation finishes; unspent funded allocations are refunded once and accepted earnings are retained. Assigned/funded projects cannot be deleted to bypass obligations. Signed scope cannot be silently edited; ECR, extension and future signed financial amendment processes remain separate.
+
+## Privileged domain boundary (no Admin UI)
+Participant HTTP routes contain no resolution action. finance.resolveDispute is an operator-only boundary protected by HMAC-SHA256, a five-minute issuedAt window, an allowlisted ObjectId actor, a 32+ character secret and a unique request key. Configure ADMIN_RESOLUTION_SECRET and ADMIN_RESOLUTION_ACTOR_IDS only in the operator environment. Never expose the secret to either portal.
+
+Run node scripts/finance-ops.cjs resolve <file> with JSON {body, proof}. body is {actorId, issuedAt, disputeId, requestKey, notes, workOutcome, awards, relatedCaseIds?}. awards contains one {allocationId, client, freelancer} per held allocation; values are integer minor units and must exactly sum to its held amount. workOutcome is ACCEPTED, CANCELLED or CONTINUE. proof is the hex HMAC of JSON.stringify(body), computed by the authorized operator system. The operator role must remain outside participant tokens.
+
+Client awards refund their demo wallet. Freelancer awards keep the original provision end; elapsed holds become available. Pre-approval compensation starts a configured provision. Split awards return only the client portion. CONTINUE preserves the full original funded amount and cannot reset approved work or silently amend the budget. Overlapping cases must be resolved from the broader allocation scope, explicitly listing related cases. Case outcome, balances, project effects, immutable audit and notifications commit together. Exceptional fraud/payment reversal after withdrawal requires a future adjustment/support process, never an ordinary retroactive case.
+
+## Demo withdrawals
+Freelancers add the sample Visa Debit 4242, enter an amount and request withdrawal. The request atomically moves available to processing; minimum is DEMO_MIN_WITHDRAWAL (default 100). Held amounts are excluded. Success, failure and cancellation are explicit simulated outcomes. Failure/cancellation return funds once; success moves funds to demo withdrawn. These UI buttons are enabled only for the demo ledger, and no real bank payout is claimed.
+
+## Compatibility and rollout
+Legacy browser preview balances and historical escrow/releases are not funded evidence. node scripts/finance-ops.cjs reconcile-report is read-only and reports legacy projects needing review; it does not create money or rewrite agreements. A future reconciliation needs source evidence, a reviewed allocation mapping, balanced journal entries, explicit currency and dual policy consent. No automatic credit or destructive migration is included.
+
+Before enabling production demo finance: use a transactional replica set, run indexes against the intended database, ensure an always-on server or provision scheduler, and preserve private storage and upload scanning infrastructure. The environment remains DEMO and is not a real financial product. See DEPLOYMENT.md.
+
+## Verification
+Backend tests use isolated in-memory transactional fixtures for concurrent funding, top-up idempotency, insufficient funds rollback, provision release/restart scanning, deadline rejection, mutual cancellation, client/split awards, withdrawal restoration and ownership. Work tests cover new approval separation and early draft gating alongside legacy contract compatibility. UI tests cover server funding confirmation, retry keys, no credential fields and existing shared review pages. These checks do not certify a real provider or production deployment.
+
+Administrative holds are also operator-only: node scripts/finance-ops.cjs hold <file> accepts {body,proof} with body {actorId,issuedAt,requestKey,allocationId,hold,notes}. It journals a no-money event, locks project version and notifies participants. Only unsettled allocations can be held; clearing an administrative hold does not clear a dispute. Freshly authorized retries may update issuedAt while retaining the same operation key and content.
+
+A real isolated MongoDB verification script is available as node scripts/verify-finance-isolated.cjs. It creates a random jf_finance_test_* database, verifies transactional publication reservation, dual-signed workflow approval, provision settlement, failed withdrawal restoration, dispute refund and closure, then removes only that database. It never creates fixtures in the application database.

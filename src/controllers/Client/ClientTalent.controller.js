@@ -1,17 +1,8 @@
+const {paginate}=require('../../services/listPagination.service');
+const marketplace = require('../../services/marketplacePresentation.service');
+const escapeSearch=value=>String(value).slice(0,200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 const mongoose = require("mongoose");
-const {
-  FreelancerModel,
-  EducationModel,
-  ExperienceModel,
-  LanguageModel,
-  ResumeModel,
-  SkillModel,
-  PortfolioModel,
-  VerificationModel,
-  ServiceModel,
-  ReviewModel,
-  FinancialInformationModel,
-} = require("../../models");
+const {FreelancerModel}=require('../../models');
 
 /**
  * Helper to resolve freelancer by MongoDB ID or slug/name
@@ -21,24 +12,18 @@ async function resolveFreelancerDoc(freelancerId) {
   let freelancer = null;
 
   if (mongoose.Types.ObjectId.isValid(freelancerId)) {
-    freelancer = await Freelancer.findById(freelancerId).populate(
-      "userId",
-      "email phone role status"
-    );
+    freelancer = await Freelancer.findById(freelancerId).select(marketplace.talentProjection);
     if (!freelancer) {
-      freelancer = await Freelancer.findOne({ userId: freelancerId }).populate(
-        "userId",
-        "email phone role status"
-      );
+      freelancer = await Freelancer.findOne({ userId: freelancerId }).select(marketplace.talentProjection);
     }
   } else {
     const cleanName = freelancerId.replace(/-/g, " ");
     freelancer = await Freelancer.findOne({
       $or: [
-        { displayName: new RegExp(`^${cleanName}$`, "i") },
-        { displayName: new RegExp(cleanName, "i") },
+        { displayName: new RegExp(`^${escapeSearch(cleanName)}$`, "i") },
+        { displayName: new RegExp(escapeSearch(cleanName), "i") },
       ],
-    }).populate("userId", "email phone role status");
+    }).select(marketplace.talentProjection);
   }
 
   return freelancer;
@@ -52,10 +37,11 @@ async function find_all_freelancers(req, res) {
     const Freelancer = FreelancerModel.Schema || FreelancerModel;
     const { search, country, availability, minRate, maxRate, skill } = req.query;
 
+    if([search,country,availability,skill].some(value=>value!==undefined && typeof value!=='string') || [minRate,maxRate].some(value=>value!==undefined && (!Number.isFinite(Number(value)) || Number(value)<0 || Number(value)>100000000)))return res.status(400).json({success:false,message:'Use valid talent search filters.'});
     const query = {};
 
     if (country) {
-      query.country = new RegExp(country, "i");
+      query.country = new RegExp(escapeSearch(country), "i");
     }
 
     if (availability) {
@@ -69,11 +55,11 @@ async function find_all_freelancers(req, res) {
     }
 
     if (skill && skill.trim()) {
-      query["skills.name"] = new RegExp(skill.trim(), "i");
+      query["skills.name"] = new RegExp(escapeSearch(skill.trim()), "i");
     }
 
     if (search && search.trim()) {
-      const searchRegex = new RegExp(search.trim(), "i");
+      const searchRegex = new RegExp(escapeSearch(search.trim()), "i");
       query.$or = [
         { displayName: searchRegex },
         { headline: searchRegex },
@@ -83,20 +69,21 @@ async function find_all_freelancers(req, res) {
       ];
     }
 
-    const freelancers = await Freelancer.find(query)
-      .populate("userId", "email phone role status")
-      .sort({ createdAt: -1 });
+    const matchProject=req.query.projectId ? await require('../Matching.controller').ownedProject(req.user,req.query.projectId) : null;
+    const {records:freelancers,pagination}=await paginate(Freelancer.find(query).select(marketplace.talentProjection).sort({createdAt:-1,_id:-1}),req.query,()=>Freelancer.countDocuments(query));
 
+    const matches=matchProject ? await require('../../services/matching.service').forPairs(freelancers.map(freelancer=>({projectId:matchProject._id,freelancerId:freelancer._id}))) : [];
     return res.status(200).json({
       success: true,
-      count: freelancers.length,
-      freelancers: freelancers || [],
+      count: pagination.total,
+      pagination,
+      freelancers: freelancers.map((freelancer,index)=>({...marketplace.talent(freelancer),aiMatchScore:matches[index]?.score ?? null,match:matches[index] || null})),
     });
   } catch (err) {
     console.error("FIND ALL FREELANCERS ERROR:", err);
-    return res.status(500).json({
+    return res.status(err.status || 500).json({
       success: false,
-      message: err.message || "Failed to fetch freelancers",
+      message: "Failed to fetch freelancers",
     });
   }
 }
@@ -114,7 +101,9 @@ async function find_freelancer_by_id(req, res) {
       });
     }
 
-    const freelancer = await resolveFreelancerDoc(freelancerId);
+    const document = await resolveFreelancerDoc(freelancerId);
+    const freelancer = document && marketplace.talent(document);
+    if(freelancer){freelancer.aiMatchScore=null;if(req.query?.projectId){const project=await require('../Matching.controller').ownedProject(req.user,req.query.projectId);const [match]=await require('../../services/matching.service').forPairs([{projectId:project._id,freelancerId:document._id}]);freelancer.match=match;freelancer.aiMatchScore=match?.score ?? null;}}
 
     if (!freelancer) {
       return res.status(404).json({
@@ -131,184 +120,17 @@ async function find_freelancer_by_id(req, res) {
       skills: freelancer.skills || [],
       portfolio: freelancer.portfolio || [],
       languages: freelancer.languages || [],
-      resume: freelancer.resume || null,
       reviews: freelancer.reviews || [],
       services: freelancer.services || [],
       verification: freelancer.verification || {},
-      financial: freelancer.financial || {},
     });
   } catch (err) {
     console.error("FIND FREELANCER BY ID ERROR:", err);
-    return res.status(500).json({
+    return res.status(err.status || 500).json({
       success: false,
-      message: err.message || "Failed to fetch freelancer details",
+      message: "Failed to fetch freelancer details",
     });
   }
 }
 
-/**
- * Get Freelancer Educations
- */
-async function find_freelancer_educations(req, res) {
-  try {
-    const { freelancerId } = req.params;
-    const freelancer = await resolveFreelancerDoc(freelancerId);
-    if (!freelancer) {
-      return res.status(404).json({ success: false, message: "Freelancer not found" });
-    }
-    const educations = await EducationModel.getByFreelancerId(freelancer._id);
-    return res.status(200).json({ success: true, educations });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get Freelancer Experiences
- */
-async function find_freelancer_experiences(req, res) {
-  try {
-    const { freelancerId } = req.params;
-    const freelancer = await resolveFreelancerDoc(freelancerId);
-    if (!freelancer) {
-      return res.status(404).json({ success: false, message: "Freelancer not found" });
-    }
-    const experiences = await ExperienceModel.getByFreelancerId(freelancer._id);
-    return res.status(200).json({ success: true, experiences });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get Freelancer Skills
- */
-async function find_freelancer_skills(req, res) {
-  try {
-    const { freelancerId } = req.params;
-    const freelancer = await resolveFreelancerDoc(freelancerId);
-    if (!freelancer) {
-      return res.status(404).json({ success: false, message: "Freelancer not found" });
-    }
-    const skills = await SkillModel.getFreelancerSkills(freelancer._id);
-    return res.status(200).json({ success: true, skills });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get Freelancer Portfolio
- */
-async function find_freelancer_portfolio(req, res) {
-  try {
-    const { freelancerId } = req.params;
-    const freelancer = await resolveFreelancerDoc(freelancerId);
-    if (!freelancer) {
-      return res.status(404).json({ success: false, message: "Freelancer not found" });
-    }
-    const portfolio = await PortfolioModel.getByFreelancerId(freelancer._id);
-    return res.status(200).json({ success: true, portfolio });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get Freelancer Languages
- */
-async function find_freelancer_languages(req, res) {
-  try {
-    const { freelancerId } = req.params;
-    const freelancer = await resolveFreelancerDoc(freelancerId);
-    if (!freelancer) {
-      return res.status(404).json({ success: false, message: "Freelancer not found" });
-    }
-    const languages = await LanguageModel.getByFreelancerId(freelancer._id);
-    return res.status(200).json({ success: true, languages });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get Freelancer Resume
- */
-async function find_freelancer_resume(req, res) {
-  try {
-    const { freelancerId } = req.params;
-    const freelancer = await resolveFreelancerDoc(freelancerId);
-    if (!freelancer) {
-      return res.status(404).json({ success: false, message: "Freelancer not found" });
-    }
-    const resume = await ResumeModel.getByFreelancerId(freelancer._id);
-    return res.status(200).json({ success: true, resume });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get Freelancer Reviews
- */
-async function find_freelancer_reviews(req, res) {
-  try {
-    const { freelancerId } = req.params;
-    const freelancer = await resolveFreelancerDoc(freelancerId);
-    if (!freelancer) {
-      return res.status(404).json({ success: false, message: "Freelancer not found" });
-    }
-    const reviews = await ReviewModel.getByFreelancerId(freelancer._id);
-    return res.status(200).json({ success: true, reviews });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get Freelancer Services
- */
-async function find_freelancer_services(req, res) {
-  try {
-    const { freelancerId } = req.params;
-    const freelancer = await resolveFreelancerDoc(freelancerId);
-    if (!freelancer) {
-      return res.status(404).json({ success: false, message: "Freelancer not found" });
-    }
-    const services = await ServiceModel.getByFreelancerId(freelancer._id);
-    return res.status(200).json({ success: true, services });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-/**
- * Get Freelancer Verification
- */
-async function find_freelancer_verification(req, res) {
-  try {
-    const { freelancerId } = req.params;
-    const freelancer = await resolveFreelancerDoc(freelancerId);
-    if (!freelancer) {
-      return res.status(404).json({ success: false, message: "Freelancer not found" });
-    }
-    const verification = await VerificationModel.getByFreelancerId(freelancer._id);
-    return res.status(200).json({ success: true, verification });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
-  }
-}
-
-module.exports = {
-  find_all_freelancers,
-  find_freelancer_by_id,
-  find_freelancer_educations,
-  find_freelancer_experiences,
-  find_freelancer_skills,
-  find_freelancer_portfolio,
-  find_freelancer_languages,
-  find_freelancer_resume,
-  find_freelancer_reviews,
-  find_freelancer_services,
-  find_freelancer_verification,
-};
+module.exports={find_all_freelancers,find_freelancer_by_id};

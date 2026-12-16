@@ -30,7 +30,7 @@ const freelancer_deliverableschema = new mongoose.Schema(
       enum: [
         "IN_REVIEW",
         "FUNDED",
-        "SUBMITTED",
+        "DRAFT", "SUBMITTED",
         "REVISION_REQUESTED",
         "APPROVED",
         "RELEASED",
@@ -59,6 +59,13 @@ const freelancer_deliverableschema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    version: { type: Number, default: 1 },
+    requestKey: { type: String },
+    requestHash: { type: String },
+    assets: [{ type: { type: String, enum: ['file', 'link'] }, name: String, url: String, publicId: { type: String, select: false }, mime: String, bytes: Number }],
+    reviewFeedback: { type: String, default: '' },
+    reviewedAt: { type: Date, default: null },
+    reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Client', default: null },
     uploadDate: {
       type: Date,
       default: Date.now,
@@ -66,6 +73,9 @@ const freelancer_deliverableschema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+freelancer_deliverableschema.index({ Project_id: 1, MilestoneId: 1, version: -1 });
+freelancer_deliverableschema.index({ Project_id: 1, MilestoneId: 1, uploadDate: -1, _id: -1 });
+freelancer_deliverableschema.index({ Project_id: 1, MilestoneId: 1, requestKey: 1 }, { unique: true, partialFilterExpression: { requestKey: { $type: 'string' } } });
 
 const FreelancerDeliverable =
   mongoose.models.FreelancerDeliverable ||

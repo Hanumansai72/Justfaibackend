@@ -1,0 +1,15 @@
+const {test,beforeEach}=require('node:test');const assert=require('node:assert/strict');const path=require('node:path');const mongoose=require('mongoose');
+const userId='aaaaaaaaaaaaaaaaaaaaaaaa',freelancerId='bbbbbbbbbbbbbbbbbbbbbbbb',projectId='cccccccccccccccccccccccc';
+let messageReads=0,messageWrites=0,aggregations=[],projectScope;
+function inject(file,exports){const resolved=require.resolve(path.resolve(__dirname,file));require.cache[resolved]={id:resolved,filename:resolved,loaded:true,exports};}
+const projects=[{_id:new mongoose.Types.ObjectId(projectId),title:'Scoped project',status:'IN_PROGRESS',Budget:500,clientId:{_id:new mongoose.Types.ObjectId('dddddddddddddddddddddddd'),fullName:'Client'},hiredFreelancerId:{_id:new mongoose.Types.ObjectId(freelancerId),displayName:'Talent'}}];
+const query=value=>({select(){return this;},populate(){return this;},sort(){return this;},then(resolve,reject){return Promise.resolve(value).then(resolve,reject);}});
+inject('../src/models/index.js',{ProjectModel:{aggregate:async pipeline=>{projectScope=pipeline[0].$match;aggregations=pipeline;return [{rows:projects.map(p=>({...p,otherParty:p.clientId})),total:[{total:1}]}];}}});
+inject('../src/models/Chat/Message.model.js',{collection:{name:'messages'},find:()=>{messageReads++;return query([]);},updateMany:async()=>{messageWrites++;},aggregate:async pipeline=>{aggregations.push(pipeline);return [];}});
+inject('../src/socket/index.js',{getIO:()=>null});
+inject('../src/services/workWorkflow.service.js',{context:async user=>{if(user.id!==userId)throw Object.assign(new Error('Project unavailable'),{status:404});},actor:async user=>{if(user.id!==userId)throw Object.assign(new Error('Forbidden'),{status:403});return {role:'FREELANCER',userId,freelancerId};}});
+const controller=require('../src/controllers/Chat/chat.controller');
+const response=()=>({statusCode:200,status(value){this.statusCode=value;return this;},json(value){this.body=value;return this;}});
+beforeEach(()=>{messageReads=0;messageWrites=0;aggregations=[];projectScope=null;});
+test('foreign participants cannot read messages or mutate read receipts',async()=>{const request={user:{id:'eeeeeeeeeeeeeeeeeeeeeeee',role:'FREELANCER'},params:{projectId}};for(const action of ['getProjectMessages','markMessagesRead']){const res=response();await controller[action](request,res);assert.equal(res.statusCode,404);}assert.equal(messageReads,0);assert.equal(messageWrites,0);});
+test('conversation summaries scope participants before lookups and bound the result page',async()=>{const res=response();await controller.getConversations({user:{id:userId,role:'FREELANCER'}},res);assert.equal(res.statusCode,200);assert.equal(String(projectScope.hiredFreelancerId),freelancerId);assert.equal(projectScope.deletedAt,null);assert.equal(aggregations.filter(s=>s.$lookup).length,3);assert.equal(aggregations.at(-1).$facet.rows[2].$limit,20);assert.equal(res.body.pagination.total,1);assert.equal(res.body.conversations.length,1);assert.equal(res.body.conversations[0].otherParty.name,'Client');assert.equal(messageReads,0);});

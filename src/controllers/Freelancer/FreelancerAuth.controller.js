@@ -1,211 +1,49 @@
 const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
-const { UserModel, FreelancerModel, SkillModel } = require("../../models");
-const cloudinary = require("../../middlewares/cloudnary.middleware.js");
-const { verifyGoogleTokenOrCode } = require("../../services/googleAuth.service");
-
-async function upload(req, res) {
-  try {
-    const cloudinarys = await cloudinary.uploader.upload("C://JustFai//Backend//344.PNG");
-
-    res.status(200).json({
-      message: cloudinarys.secure_url,
-    });
-  } catch (err) {
-    console.error("UPLOAD ERROR:", err);
-    res.status(500).json({ message: err.message });
-  }
+const { validateFreelancerProfile, isFreelancerComplete, safeUrl, text: cleanText } = require('../../validation/signup');
+const { issueSession, signupChallenge, readSignupToken, authError, randomPassword } = require('../../services/authSession.service');
+const userInfo = (user, profile) => ({id:user.id,freelancerId:profile?.id || null,email:user.email,fullName:profile?.displayName || '',title:profile?.headline || '',role:user.role,tokenVersion:user.tokenVersion || 0,requiresOnboarding:!isFreelancerComplete(user,profile)});
+async function profileInput(body) {
+  const valid=validateFreelancerProfile(body);
+  const skills=[];
+  for(const name of valid.skills) { const skill=await SkillModel.upsertSkill(name); skills.push({skillId:skill.id,name:skill.name,level:'INTERMEDIATE'}); }
+  return {...valid,skills};
 }
+async function createFreelancer(body, identity) {
+  const valid=await profileInput(body);
+  const email=identity ? identity.email : cleanText(body.email,'email',254,true).toLowerCase();
+  if(!identity && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof body.password!=='string' || body.password.length<8)) throw Object.assign(new Error('Enter a valid email and a password of at least 8 characters.'),{status:400});
+  if(await UserModel.findByEmail(email))throw Object.assign(new Error('An account with this email already exists. Please sign in.'),{status:409});
+  const fullName=cleanText(identity?.fullName || body.fullName,'full name',160,true);
+  const user=await UserModel.create({email,phone:valid.phoneNumber,dateOfBirth:valid.dateOfBirth,googleId:identity?.googleId,passwordHash:await bcrypt.hash(identity ? randomPassword() : body.password,10),role:'FREELANCER',status:'ACTIVE',emailVerified:!!identity});
+  try {
+    const profile=await FreelancerModel.create({userId:user.id,displayName:fullName,headline:body.title?.trim() || 'Freelancer',country:valid.country,city:valid.city,hourlyRate:valid.hourlyRate,skills:valid.skills,portfolio:valid.portfolioUrl ? [{title:valid.portfolioTitle,projectUrl:valid.portfolioUrl}] : [],profilePhoto:identity?.picture || null,onboardingCompletedAt:new Date()});
+    return {user,profile};
+  } catch(error) { await UserModel.delete(user.id); throw error; }
+}
+const {clearSession}=require('../../services/sessionCookies.service');
+const { UserModel, FreelancerModel, SkillModel } = require("../../models");
+const { verifyGoogleTokenOrCode } = require("../../services/googleAuth.service");
 
 /**
  * Freelancer Signup Endpoint Handler
  */
-async function usersignup(req, res) {
-  try {
-    const {
-      email,
-      password,
-      fullName,
-      title,
-      phoneNumber,
-      country,
-      state,
-      city,
-      bio,
-      experienceYears,
-      availability,
-      employmentType,
-      hourlyRate,
-      skills = [],
-    } = req.body;
-
-    const normalizedEmail = (email || "").trim().toLowerCase();
-
-    // 1. Check if user with given email already exists
-    const existingUser = await UserModel.findByEmail(normalizedEmail);
-    if (existingUser) {
-      return res.status(400).json({
-        success: false,
-        message: "A user with this email already exists",
-      });
-    }
-
-    // 2. Hash password securely
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    // 3. Create Root User record
-    const newUser = await UserModel.create({
-      email: normalizedEmail,
-      phone: phoneNumber || null,
-      passwordHash: hashedPassword,
-      role: "FREELANCER",
-      status: "ACTIVE",
-    });
-
-    // 4. Create Freelancer profile record
-    const freelancerProfile = await FreelancerModel.create({
-      userId: newUser.id,
-      displayName: fullName,
-      headline: title || fullName,
-      bio: bio || null,
-      country: country || "Unknown",
-      state: state || null,
-      city: city || null,
-      experienceYears: Number(experienceYears) || 0,
-      availability: availability || "AVAILABLE",
-      employmentType: employmentType || "FREELANCER",
-      hourlyRate: hourlyRate ? parseFloat(hourlyRate) : 0,
-    });
-
-    // 5. Attach skills if provided
-    const skillList = Array.isArray(skills)
-      ? skills
-      : (typeof skills === "string" ? skills.split(",") : []);
-
-    if (skillList.length > 0) {
-      for (const skillName of skillList) {
-        if (typeof skillName === "string" && skillName.trim()) {
-          try {
-            const skill = await SkillModel.upsertSkill(skillName.trim());
-            await SkillModel.addSkillToFreelancer(freelancerProfile.id, {
-              skillId: skill.id,
-              level: "INTERMEDIATE",
-            });
-          } catch (skillErr) {
-            console.warn("Skill attach warning:", skillErr.message);
-          }
-        }
-      }
-    }
-
-    // 6. Generate JWT Authentication Token
-    const token = jwt.sign(
-      { id: newUser.id, freelancerId: freelancerProfile.id, email: newUser.email, role: newUser.role },
-      process.env.JWT_SECRET || "JUSTFAI",
-      { expiresIn: "7d" }
-    );
-    res.cookie("token", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    const userInfo = {
-      id: newUser.id,
-      freelancerId: freelancerProfile.id,
-      email: newUser.email,
-      fullName: freelancerProfile.displayName,
-      title: freelancerProfile.headline,
-      role: newUser.role,
-    };
-
-    res.cookie("user_info", encodeURIComponent(JSON.stringify(userInfo)), {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    // 7. Return Response
-    return res.status(201).json({
-      success: true,
-      message: "Freelancer registered successfully",
-      user: userInfo,
-    });
-  } catch (err) {
-    console.error("FREELANCER SIGNUP ERROR:", err);
-    return res.status(500).json({
-      success: false,
-      message: err.message || "Failed to register freelancer",
-    });
-  }
+async function usersignup(req,res) {
+  try { const {user,profile}=await createFreelancer(req.body); const info=userInfo(user,profile); issueSession(res,info); return res.status(201).json({success:true,user:info}); }
+  catch(error) { return authError(res,error); }
 }
 
 /**
  * Freelancer Login Endpoint Handler
  */
-async function userlogin(req, res) {
+async function userlogin(req,res) {
   try {
-    const { email, password } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({ success: false, message: "Email and password are required" });
-    }
-
-    const normalizedEmail = String(email).trim().toLowerCase();
-    const user = await UserModel.findByEmail(normalizedEmail);
-    if (!user) {
-      return res.status(404).json({ success: false, message: "User not found. Please check your email or sign up." });
-    }
-
-    const isMatch = await bcrypt.compare(password, user.passwordHash);
-    if (!isMatch) {
-      return res.status(400).json({ success: false, message: "Invalid email or password. Please try again." });
-    }
-
-    const freelancer = await FreelancerModel.findByUserId(user.id);
-
-    const token = jwt.sign(
-      { id: user.id, freelancerId: freelancer?.id, email: user.email, role: user.role },
-      process.env.JWT_SECRET || "JUSTFAI",
-      { expiresIn: "7d" }
-    );
-    res.cookie("token", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    const userInfo = {
-      id: user.id,
-      freelancerId: freelancer?.id || null,
-      email: user.email,
-      fullName: freelancer?.displayName || "",
-      title: freelancer?.headline || "",
-      role: user.role,
-    };
-
-    res.cookie("user_info", encodeURIComponent(JSON.stringify(userInfo)), {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    res.json({
-      success: true,
-      message: "Login successful",
-      user: userInfo,
-    });
-  } catch (err) {
-    console.error("FREELANCER LOGIN ERROR:", err);
-    return res.status(500).json({
-      success: false,
-      message: err.message || "Failed to log in",
-    });
-  }
+    const {email,password}=req.body;
+    const user=typeof email==='string' ? await UserModel.findByEmail(email) : null;
+    if(!user || typeof password!=='string' || !(await bcrypt.compare(password,user.passwordHash)))return res.status(401).json({success:false,message:'Invalid email or password.'});
+    if(user.role!=='FREELANCER' || user.status!=='ACTIVE')return res.status(403).json({success:false,message:'This account cannot access the freelancer portal.'});
+    const profile=await FreelancerModel.findByUserId(user.id); const info=userInfo(user,profile); issueSession(res,info);
+    return res.json({success:true,user:info,requiresOnboarding:info.requiresOnboarding});
+  } catch(error) { return authError(res,error); }
 }
 
 /**
@@ -213,16 +51,8 @@ async function userlogin(req, res) {
  */
 async function userlogout(req, res) {
   try {
-    res.clearCookie("token", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-    });
-    res.clearCookie("user_info", {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-    });
+    await require('../../services/authSession.service').revokeSessions(req,'FREELANCER');
+    clearSession(res,'FREELANCER');
     return res.status(200).json({ success: true, message: "Logged out successfully" });
   } catch (err) {
     console.error("LOGOUT ERROR:", err);
@@ -233,128 +63,83 @@ async function userlogout(req, res) {
 /**
  * Get Authenticated Freelancer Profile
  */
-async function getprofile(req, res) {
+async function getprofile(req,res) {
   try {
-    const userId = req.user.id;
-
-    const profile = await FreelancerModel.getFullProfileByUserId(userId);
-
-    if (!profile) {
-      return res.status(404).json({ success: false, message: "Profile not found" });
-    }
-
-    res.status(200).json({ success: true, data: profile });
-  } catch (err) {
-    console.error("GET PROFILE ERROR:", err);
-    res.status(500).json({ success: false, message: "Failed to fetch profile" });
-  }
+    const user=await UserModel.findById(req.user.id);
+    if(!user || user.role!=='FREELANCER' || user.status!=='ACTIVE')return res.status(403).json({success:false,message:'Freelancer access required.'});
+    const profile=await FreelancerModel.getFullProfileByUserId(user.id);
+    return res.json({success:true,data:profile,user:{...userInfo(user,profile),sessionExpiresAt:req.user.exp*1000},requiresOnboarding:!isFreelancerComplete(user,profile)});
+  } catch(error) { return authError(res,error); }
 }
 
 /**
  * Freelancer Google Login / Signup
  */
-async function freelancerGoogleLogin(req, res) {
+async function freelancerGoogleLogin(req,res) {
   try {
-    const { credential, token, access_token, code } = req.body;
-    if (!credential && !token && !access_token && !code) {
-      return res.status(400).json({ success: false, message: "Google authentication token or code is required" });
+    const identity=await verifyGoogleTokenOrCode(req.body);
+    const user=await UserModel.findByEmail(identity.email);
+    if(!user)return res.json(signupChallenge(identity,'FREELANCER'));
+    if(user.role!=='FREELANCER' || user.status!=='ACTIVE')return res.status(403).json({success:false,message:'This account cannot access the freelancer portal.'});
+    const profile=await FreelancerModel.findByUserId(user.id);
+    const info=userInfo(user,profile); issueSession(res,info);
+    return res.json({success:true,user:info,requiresOnboarding:info.requiresOnboarding});
+  } catch(error) { return authError(res,error); }
+}
+
+async function freelancerGoogleSignup(req,res) {
+  try { const identity=readSignupToken(req.body.signupToken,'FREELANCER'); const {user,profile}=await createFreelancer(req.body,identity); const info=userInfo(user,profile); issueSession(res,info); return res.status(201).json({success:true,user:info}); }
+  catch(error) { return authError(res,error); }
+}
+
+async function completeOnboarding(req,res) {
+  try {
+    const user=await UserModel.findById(req.user.id);
+    if(!user || user.role!=='FREELANCER' || user.status!=='ACTIVE')return res.status(403).json({success:false,message:'Freelancer access required.'});
+    const valid=await profileInput(req.body);
+    if(user.dateOfBirth && user.dateOfBirth!==valid.dateOfBirth)throw Object.assign(new Error('Your saved date of birth cannot be changed here.'),{status:400});
+    let profile=await FreelancerModel.findByUserId(user.id);
+    const fields={country:valid.country,city:valid.city,hourlyRate:valid.hourlyRate,skills:valid.skills,onboardingCompletedAt:new Date()};
+    if(valid.portfolioUrl)fields.portfolio=[...(profile?.portfolio || []),{title:valid.portfolioTitle,projectUrl:valid.portfolioUrl}];
+    if(!profile)profile=await FreelancerModel.create({...fields,userId:user.id,displayName:cleanText(req.body.fullName || user.email.split('@')[0],'name',160,true),headline:'Freelancer'});
+    else profile=await FreelancerModel.updateByUserId(user.id,fields);
+    const updatedUser=await UserModel.update(user.id,{phone:valid.phoneNumber,dateOfBirth:valid.dateOfBirth});
+    const info=userInfo(updatedUser,profile); issueSession(res,info); return res.json({success:true,user:info,data:profile});
+  } catch(error) { return authError(res,error); }
+}
+
+/**
+ * Update Freelancer Profile Photo (or remove it when null)
+ */
+async function updateProfilePhoto(req, res) {
+  try {
+    const userId = req.user.id;
+    const profilePhoto = safeUrl(req.body.profilePhoto);
+    const updated = await FreelancerModel.updateByUserId(userId, { profilePhoto: profilePhoto || null });
+    if (!updated) {
+      return res.status(404).json({ success: false, message: "Profile not found" });
     }
-
-    const { email, fullName, picture } = await verifyGoogleTokenOrCode({
-      credential,
-      token,
-      access_token,
-      code,
-    });
-
-    if (!email) {
-      return res.status(400).json({ success: false, message: "Unable to retrieve email from Google" });
-    }
-
-    const normalizedEmail = email.trim().toLowerCase();
-    let user = await UserModel.findByEmail(normalizedEmail);
-    let freelancer = null;
-
-    if (!user) {
-      const randomPassword = await bcrypt.hash(`google_oauth_${Date.now()}_${Math.random()}`, 10);
-      user = await UserModel.create({
-        email: normalizedEmail,
-        passwordHash: randomPassword,
-        role: "FREELANCER",
-        status: "ACTIVE",
-        emailVerified: true,
-      });
-
-      freelancer = await FreelancerModel.create({
-        userId: user.id,
-        displayName: fullName || normalizedEmail.split("@")[0],
-        headline: fullName ? `${fullName} - Freelancer` : "Freelancer",
-        country: "Unknown",
-        experienceYears: 0,
-        availability: "AVAILABLE",
-        employmentType: "FREELANCER",
-        hourlyRate: 0,
-        profileImage: picture || null,
-      });
-    } else {
-      freelancer = await FreelancerModel.findByUserId(user.id);
-      if (!freelancer) {
-        freelancer = await FreelancerModel.create({
-          userId: user.id,
-          displayName: fullName || user.email.split("@")[0],
-          headline: fullName ? `${fullName} - Freelancer` : "Freelancer",
-          country: "Unknown",
-          experienceYears: 0,
-          availability: "AVAILABLE",
-          employmentType: "FREELANCER",
-          hourlyRate: 0,
-          profileImage: picture || null,
-        });
-      }
-    }
-
-    const tokenJwt = jwt.sign(
-      { id: user.id, freelancerId: freelancer?.id, email: user.email, role: user.role },
-      process.env.JWT_SECRET || "JUSTFAI",
-      { expiresIn: "7d" }
-    );
-
-    res.cookie("token", tokenJwt, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    const userInfo = {
-      id: user.id,
-      freelancerId: freelancer?.id || null,
-      email: user.email,
-      fullName: freelancer?.displayName || fullName || "",
-      title: freelancer?.headline || "",
-      role: user.role,
-      picture: picture || null,
-    };
-
-    res.cookie("user_info", encodeURIComponent(JSON.stringify(userInfo)), {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: "Google login successful",
-      user: userInfo,
-    });
+    return res.status(200).json({ success: true, message: "Profile photo updated", data: updated });
   } catch (err) {
-    console.error("FREELANCER GOOGLE LOGIN ERROR:", err);
-    return res.status(500).json({
-      success: false,
-      message: err.message || "Failed to authenticate with Google",
-    });
+    console.error("UPDATE PROFILE PHOTO ERROR:", err);
+    return res.status(500).json({ success: false, message: "Failed to update profile photo" });
   }
+}
+
+/**
+ * Update Freelancer Profile Details (Bio, Rates, Skills, Availability, etc.)
+ */
+async function updateProfile(req,res) {
+  try {
+    const updateData={}; const body=req.body;
+    for(const [field,max] of [['displayName',160],['headline',200],['bio',5000],['city',100],['country',100]])if(body[field]!==undefined)updateData[field]=cleanText(body[field],field,max,field!=='bio');
+    for(const field of ['hourlyRate','experienceYears'])if(body[field]!==undefined) { const value=Number(body[field]); if(!Number.isFinite(value) || value<0 || value>(field==='hourlyRate' ? 1000000 : 100))throw Object.assign(new Error(`Enter a valid ${field}.`),{status:400}); updateData[field]=value; }
+    if(body.availability!==undefined) { if(!['AVAILABLE','BUSY','VACATION'].includes(body.availability))throw Object.assign(new Error('Invalid availability.'),{status:400}); updateData.availability=body.availability; }
+    if(body.skills!==undefined) { if(!Array.isArray(body.skills) || body.skills.length>30)throw Object.assign(new Error('Invalid skills.'),{status:400}); updateData.skills=[]; for(const item of body.skills) {const name=cleanText(typeof item==='string' ? item : item?.name,'skill',80,true); const skill=await SkillModel.upsertSkill(name); updateData.skills.push({skillId:skill.id,name:skill.name,level:'INTERMEDIATE'});} }
+    const updated=await FreelancerModel.updateByUserId(req.user.id,updateData);
+    if(!updated)return res.status(404).json({success:false,message:'Profile not found.'});
+    return res.json({success:true,data:updated,message:'Profile updated successfully.'});
+  } catch(error) { return authError(res,error); }
 }
 
 module.exports = {
@@ -362,6 +147,10 @@ module.exports = {
   userlogin,
   userlogout,
   freelancerGoogleLogin,
+  freelancerGoogleSignup,
+  completeOnboarding,
   getprofile,
-  upload,
+  updateProfilePhoto,
+  updateProfile,
+
 };

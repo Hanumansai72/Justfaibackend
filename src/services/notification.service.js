@@ -1,8 +1,6 @@
 const NotificationModel = require("../models/Freelancer/Notification.model");
 const FreelancerModel = require("../models/Freelancer/Freelancer.model");
 const ApplicationTracker = require("../models/Client/application.model");
-const Project = require("../models/Client/Project.model");
-const Client = require("../models/Client/Client.model");
 
 class NotificationService {
   /**
@@ -10,10 +8,12 @@ class NotificationService {
    */
   static async createNotification(data) {
     try {
-      if (!data.recipientUserId && !data.recipientFreelancerId) {
+      if (!data.recipientUserId && !data.recipientFreelancerId && !data.recipientClientId) {
         console.warn("Notification skipped: Missing recipient info");
         return null;
       }
+
+      if(data.recipientClientId && !data.recipientUserId)data.recipientUserId=data.recipientClientId;
 
       // If only freelancerId is provided, resolve userId
       if (data.recipientFreelancerId && !data.recipientUserId) {
@@ -24,7 +24,7 @@ class NotificationService {
       }
 
       // If only userId is provided, resolve freelancerId
-      if (data.recipientUserId && !data.recipientFreelancerId) {
+      if (data.recipientUserId && !data.recipientFreelancerId && !data.recipientClientId) {
         const freelancer = await FreelancerModel.findByUserId(data.recipientUserId);
         if (freelancer?._id) {
           data.recipientFreelancerId = freelancer._id;
@@ -32,6 +32,8 @@ class NotificationService {
       }
 
       const notification = await NotificationModel.create(data);
+      const patterns=data.recipientClientId ? [`notifications:client:${data.recipientClientId}*`] : [];
+      await Promise.allSettled(patterns.map(pattern=>require('../config/redis').delPattern(pattern)));
       return notification;
     } catch (error) {
       console.error("Error creating notification in NotificationService:", error);
@@ -105,7 +107,7 @@ class NotificationService {
           applicationId: application._id,
           clientId: application.clientId?._id || application.projectId?.clientId,
           budget: application.bidamount || application.projectId?.Budget,
-          currency: application.currency || application.projectId?.currency || "USD",
+          currency: application.currency || application.projectId?.currency || "INR",
           status: newStatus,
         },
       });
@@ -115,95 +117,6 @@ class NotificationService {
     }
   }
 
-  /**
-   * Broadcast notifications to freelancers whose skills match a newly created project
-   */
-  static async notifySkillMatchedJobPost(projectData) {
-    try {
-      if (!projectData) return [];
-
-      let project = projectData;
-      if (typeof projectData === "string") {
-        project = await Project.findById(projectData);
-      }
-
-      if (!project || !project.skills || project.skills.length === 0) {
-        return [];
-      }
-
-      // Normalize skills list
-      let projectSkills = [];
-      if (Array.isArray(project.skills)) {
-        projectSkills = project.skills
-          .flatMap((s) => (typeof s === "string" ? s.split(",") : []))
-          .map((s) => s.trim())
-          .filter(Boolean);
-      } else if (typeof project.skills === "string") {
-        projectSkills = project.skills
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-      }
-
-      if (projectSkills.length === 0) {
-        return [];
-      }
-
-      // Create regex conditions for case-insensitive matching
-      const skillRegexPatterns = projectSkills.map(
-        (skill) => new RegExp(`^${skill.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i")
-      );
-
-      // Find all freelancers whose skill set contains any of the project skills
-      const FreelancerSchema = FreelancerModel.Schema;
-      const matchingFreelancers = await FreelancerSchema.find({
-        "skills.name": { $in: skillRegexPatterns },
-      }).select("_id userId displayName skills");
-
-      if (!matchingFreelancers || matchingFreelancers.length === 0) {
-        return [];
-      }
-
-      const formattedBudget = project.Budget ? `${project.currency || "$"}${project.Budget}` : "Competitive";
-      const createdNotifications = [];
-
-      for (const freelancer of matchingFreelancers) {
-        // Find which skills matched for personalized description
-        const matchedSkills = (freelancer.skills || [])
-          .map((s) => s.name)
-          .filter((sName) =>
-            projectSkills.some((pSkill) => pSkill.toLowerCase() === (sName || "").toLowerCase())
-          );
-
-        const skillText = matchedSkills.length > 0 ? matchedSkills.slice(0, 3).join(", ") : projectSkills.slice(0, 3).join(", ");
-
-        const notification = await this.createNotification({
-          recipientUserId: freelancer.userId,
-          recipientFreelancerId: freelancer._id,
-          type: "job",
-          title: `New Job Match: ${project.title}`,
-          description: `A new job matching your skills (${skillText}) has been posted. Budget: ${formattedBudget}`,
-          tag: "new",
-          metadata: {
-            projectId: project._id,
-            clientId: project.clientId,
-            budget: project.Budget,
-            currency: project.currency || "USD",
-            status: project.status,
-          },
-        });
-
-        if (notification) {
-          createdNotifications.push(notification);
-        }
-      }
-
-      return createdNotifications;
-    } catch (error) {
-      console.error("Error in notifySkillMatchedJobPost:", error);
-      return [];
-    }
-  }
 }
 
 module.exports = NotificationService;

@@ -4,7 +4,10 @@ const messageAttachmentSchema = new mongoose.Schema(
   {
     type: { type: String, enum: ["file", "image", "link", "archive"], default: "file" },
     name: { type: String, required: true },
-    url: { type: String, required: true },
+    url: { type: String },
+    publicId: { type: String },
+    bytes: { type: Number },
+    mime: { type: String },
     fileSize: { type: String, default: null },
   },
   { _id: true }
@@ -39,10 +42,12 @@ const messageSchema = new mongoose.Schema(
     },
     content: {
       type: String,
-      required: true,
+      default: "",
       trim: true,
       maxlength: 5000,
     },
+    requestKey: { type: String, select: false },
+    requestHash: { type: String, select: false },
     attachments: [messageAttachmentSchema],
     status: {
       type: String,
@@ -61,6 +66,8 @@ const messageSchema = new mongoose.Schema(
   }
 );
 
+messageSchema.index({projectId:1,senderId:1,requestKey:1},{unique:true,partialFilterExpression:{requestKey:{$type:"string"}}});
+messageSchema.index({projectId:1,_id:-1});
 // Indexes for fast project chat queries
 messageSchema.index({ projectId: 1, createdAt: 1 });
 messageSchema.index({ projectId: 1, status: 1 });

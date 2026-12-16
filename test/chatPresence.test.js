@@ -1,0 +1,5 @@
+const {test}=require('node:test');const assert=require('node:assert/strict');const path=require('node:path');
+const inject=(file,exports)=>{const key=require.resolve(path.resolve(__dirname,file));require.cache[key]={id:key,filename:key,loaded:true,exports};};
+inject('../src/services/chat.service.js',{});inject('../src/services/workWorkflow.service.js',{});inject('../src/models/Chat/Message.model.js',{});
+const {presence}=require('../src/socket/chat.handlers');
+test('presence uses adapter sockets across instances and keeps users online while another tab remains',async()=>{let sockets=[{data:{userId:'u1'}},{data:{userId:'u1'}},{data:{userId:'u2'}}];const events=[];const io={in:()=>({fetchSockets:async()=>sockets}),to:room=>({emit:(event,payload)=>events.push({room,event,payload})})};assert.deepEqual(await presence(io,'p1'),['u1','u2']);sockets=sockets.slice(1);assert.deepEqual(await presence(io,'p1'),['u1','u2']);sockets=sockets.slice(1);assert.deepEqual(await presence(io,'p1'),['u2']);assert.equal(events.at(-1).room,'project:p1');});

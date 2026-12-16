@@ -1,106 +1,23 @@
-const { OAuth2Client } = require("google-auth-library");
-const axios = require("axios");
-
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
-const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
-
-const client = new OAuth2Client(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, "postmessage");
-
-/**
- * Verify Google Token or Code and return normalized user profile
- * @param {Object} param0 { credential, token, access_token, code }
- * @returns {Promise<{ email: string, fullName: string, picture: string, googleId: string }>}
- */
-async function verifyGoogleTokenOrCode({ credential, token, access_token, code }) {
-  // 1. If authorization code is provided, exchange for tokens
-  if (code) {
-    try {
-      const { tokens } = await client.getToken(code);
-      if (tokens.id_token) {
-        const ticket = await client.verifyIdToken({
-          idToken: tokens.id_token,
-          audience: GOOGLE_CLIENT_ID,
-        });
-        const payload = ticket.getPayload();
-        return {
-          email: payload.email,
-          fullName: payload.name || payload.given_name || payload.email.split("@")[0],
-          picture: payload.picture,
-          googleId: payload.sub,
-        };
-      } else if (tokens.access_token) {
-        const userInfoRes = await axios.get("https://www.googleapis.com/oauth2/v3/userinfo", {
-          headers: { Authorization: `Bearer ${tokens.access_token}` },
-        });
-        return {
-          email: userInfoRes.data.email,
-          fullName: userInfoRes.data.name || userInfoRes.data.email.split("@")[0],
-          picture: userInfoRes.data.picture,
-          googleId: userInfoRes.data.sub,
-        };
-      }
-    } catch (codeErr) {
-      console.error("Error exchanging Google authorization code:", codeErr.message);
-      throw new Error("Failed to exchange Google authorization code");
-    }
-  }
-
-  // 2. If ID Token (credential) is provided
-  if (credential) {
-    try {
-      const ticket = await client.verifyIdToken({
-        idToken: credential,
-        audience: GOOGLE_CLIENT_ID,
-      });
-      const payload = ticket.getPayload();
-      return {
-        email: payload.email,
-        fullName: payload.name || payload.given_name || payload.email.split("@")[0],
-        picture: payload.picture,
-        googleId: payload.sub,
-      };
-    } catch (idErr) {
-      try {
-        const res = await axios.get(
-          `https://oauth2.googleapis.com/tokeninfo?id_token=${credential}`
-        );
-        return {
-          email: res.data.email,
-          fullName: res.data.name || res.data.email.split("@")[0],
-          picture: res.data.picture,
-          googleId: res.data.sub,
-        };
-      } catch (fallbackErr) {
-        console.error("Error verifying Google ID token:", fallbackErr.message);
-        throw new Error("Invalid Google credential token");
-      }
-    }
-  }
-
-  // 3. If access_token is provided
-  const accessToken = access_token || token;
-  if (accessToken) {
-    try {
-      const res = await axios.get("https://www.googleapis.com/oauth2/v3/userinfo", {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      return {
-        email: res.data.email,
-        fullName: res.data.name || res.data.email.split("@")[0],
-        picture: res.data.picture,
-        googleId: res.data.sub,
-      };
-    } catch (accessErr) {
-      console.error("Error fetching Google userinfo:", accessErr.message);
-      throw new Error("Invalid Google access token");
-    }
-  }
-
-  throw new Error("No valid Google credential, token, or code provided");
+const { OAuth2Client } = require('google-auth-library');
+const axios = require('axios');
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
+const client = new OAuth2Client(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, 'postmessage');
+function normalize(payload) {
+  if (!payload?.sub || !payload.email || ![true,'true'].includes(payload.email_verified)) throw new Error('A verified Google email is required.');
+  return {email:payload.email.trim().toLowerCase(),fullName:payload.name || payload.given_name || payload.email.split('@')[0],picture:payload.picture || null,googleId:payload.sub};
 }
-
-module.exports = {
-  verifyGoogleTokenOrCode,
-  GOOGLE_CLIENT_ID,
-  GOOGLE_CLIENT_SECRET,
-};
+async function verifyGoogleTokenOrCode({credential,token,access_token,code}) {
+  if (!GOOGLE_CLIENT_ID) throw Object.assign(new Error('Google authentication is not configured.'),{status:503});
+  try {
+    if (code) { const {tokens}=await client.getToken(code); credential=tokens.id_token; access_token=tokens.access_token; }
+    if (credential) { const ticket=await client.verifyIdToken({idToken:credential,audience:GOOGLE_CLIENT_ID}); return normalize(ticket.getPayload()); }
+    const accessToken=access_token || token;
+    if (!accessToken) throw new Error('Google token required');
+    const info=await client.getTokenInfo(accessToken);
+    if (info.aud!==GOOGLE_CLIENT_ID || info.expiry_date<=Date.now()) throw new Error('Invalid Google token audience or expiry');
+    const {data}=await axios.get('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:`Bearer ${accessToken}`},timeout:10000});
+    return normalize(data);
+  } catch { throw Object.assign(new Error('Google sign-in could not be verified. Please try again.'),{status:401}); }
+}
+module.exports={verifyGoogleTokenOrCode,GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET};

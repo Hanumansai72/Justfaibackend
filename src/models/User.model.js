@@ -9,6 +9,9 @@ const userSchema = new mongoose.Schema(
       trim: true,
       lowercase: true,
     },
+    tokenVersion: { type: Number, default: 0 },
+    dateOfBirth: { type: String, default: null },
+    googleId: { type: String, default: null },
     phone: {
       type: String,
       unique: true,
@@ -21,7 +24,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ["CLIENT", "FREELANCER", "ADMIN"],
+      enum: ["CLIENT", "FREELANCER", "ADMIN", "DISPUTE_RESOLVER"],
       default: "FREELANCER",
     },
     status: {
@@ -29,6 +32,8 @@ const userSchema = new mongoose.Schema(
       enum: ["ACTIVE", "INACTIVE", "SUSPENDED", "PENDING"],
       default: "PENDING",
     },
+    adminUsername: { type: String, trim: true, lowercase: true },
+    developmentAdmin: { type: Boolean, default: false },
     emailVerified: {
       type: Boolean,
       default: false,
@@ -44,6 +49,8 @@ const userSchema = new mongoose.Schema(
     toObject: { virtuals: true },
   }
 );
+userSchema.index({ adminUsername: 1 }, { unique: true, sparse: true });
+userSchema.index({ role: 1, status: 1, createdAt: -1 });
 
 // Virtuals for relations
 userSchema.virtual("client", {
@@ -69,7 +76,9 @@ class UserModel {
   static async create(data) {
     const user = new User({
       email: data.email,
-      phone: data.phone || null,
+      ...(data.phone ? { phone: data.phone } : {}),
+      dateOfBirth: data.dateOfBirth || null,
+      googleId: data.googleId || null,
       passwordHash: data.passwordHash,
       role: data.role || "FREELANCER",
       status: data.status || "PENDING",

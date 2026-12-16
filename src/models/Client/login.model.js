@@ -13,6 +13,9 @@ const ClientSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    tokenVersion: { type: Number, default: 0 },
+    dateOfBirth: { type: String, default: null },
+    googleId: { type: String, default: null },
     phonenumber: {
       type: String,
       required: false,

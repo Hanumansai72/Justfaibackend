@@ -1,0 +1,8 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {Wallet,Journal,Allocation}=require('../src/models/Finance.model');
+const rules=require('../src/services/financeRules.service');
+const oid='aaaaaaaaaaaaaaaaaaaaaaaa';
+test('minor units reject negative, fractional-cent, unsafe and ambiguous money',()=>{assert.equal(rules.minor('5000.01'),500001);assert.equal(rules.minor(0.1),10);for(const value of ['-1','1.001','1e3','Infinity',NaN,true,9007199254740991])assert.throws(()=>rules.minor(value),e=>e.status===400);});
+test('wallet and allocation schema accept integer cents only and isolate demo currencies',async()=>{const valid=new Wallet({ownerId:oid,role:'CLIENT',currency:'INR',available:500000});await valid.validate();for(const available of [-1,1.5,Number.MAX_SAFE_INTEGER+1])await assert.rejects(new Wallet({ownerId:oid,role:'CLIENT',currency:'INR',available}).validate());await assert.rejects(new Wallet({ownerId:oid,role:'CLIENT',currency:'INR',environment:'LIVE'}).validate());await assert.rejects(new Allocation({projectId:oid,milestoneId:oid,clientId:oid,currency:'EUR',amount:100}).validate());});
+test('journal validation rejects unbalanced money and noninteger deltas',async()=>{const base={operationKey:'unique-operation',requestHash:'hash',type:'TEST',currency:'INR'};await new Journal({...base,lines:[{account:'source',delta:-100},{account:'destination',delta:100}]}).validate();await assert.rejects(new Journal({...base,lines:[{account:'source',delta:-100},{account:'destination',delta:99}]}).validate());await assert.rejects(new Journal({...base,lines:[{account:'a',delta:-1.5},{account:'b',delta:1.5}]}).validate());});

@@ -36,6 +36,13 @@ const notificationSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    eventKey:{type:String,select:false},
+    jobMatchKey:{type:String,select:false},
+    pushLease: {type:String, select:false},
+    pushState: {type: String, enum: ['pending', 'sent', 'failed'], default: 'pending', select: false},
+    pushNextAt: {type: Date, default: Date.now, select: false},
+    pushAttempts: {type: Number, default: 0, select: false},
+    pushDelivered: {type: [String], default: [], select: false},
     unread: {
       type: Boolean,
       default: true,
@@ -56,6 +63,9 @@ const notificationSchema = new mongoose.Schema(
         ref: "ApplicationTracker",
         default: null,
       },
+      milestoneId: { type: mongoose.Schema.Types.ObjectId, default: null },
+      submissionId: { type: mongoose.Schema.Types.ObjectId, ref: 'FreelancerDeliverable', default: null },
+      freelancerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Freelancer', default: null },
       clientId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "Client",
@@ -67,7 +77,7 @@ const notificationSchema = new mongoose.Schema(
       },
       currency: {
         type: String,
-        default: "USD",
+        default: "INR",
       },
       status: {
         type: String,
@@ -86,6 +96,8 @@ const notificationSchema = new mongoose.Schema(
   }
 );
 
+notificationSchema.index({jobMatchKey:1},{unique:true,partialFilterExpression:{jobMatchKey:{$type:'string'}}});
+notificationSchema.index({pushState: 1, pushNextAt: 1});
 // Indexes for fast querying & sorting
 notificationSchema.index({ recipientUserId: 1, createdAt: -1 });
 notificationSchema.index({ recipientFreelancerId: 1, createdAt: -1 });
@@ -93,12 +105,15 @@ notificationSchema.index({ recipientFreelancerId: 1, unread: 1 });
 notificationSchema.index({ recipientClientId: 1, createdAt: -1 });
 notificationSchema.index({ recipientClientId: 1, unread: 1 });
 
+notificationSchema.index({eventKey:1},{unique:true,partialFilterExpression:{eventKey:{$type:'string'}}});
 const Notification = mongoose.models.Notification || mongoose.model("Notification", notificationSchema);
 
 class NotificationModel {
   static async create(data) {
     const notification = new Notification(data);
-    return await notification.save();
+    await notification.save();
+    // The persistent worker delivers the durable outbox; API writes do not wait on push providers.
+    return notification;
   }
 
   static async findByFreelancerId(freelancerId, { filter = "all", page = 1, limit = 20 } = {}) {

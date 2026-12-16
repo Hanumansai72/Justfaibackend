@@ -19,8 +19,10 @@ async function getClientNotifications(req, res) {
     }
     const clientId = client ? client._id : userId;
 
-    const { filter = "all", page = 1, limit = 20 } = req.query;
-    const cacheKey = `notifications:client:${clientId}:${filter}:${page}`;
+    const filter = ['all','unread','job','proposal','message','payment','alert','system','milestone'].includes(req.query.filter) ? req.query.filter : 'all';
+    const page = Math.max(1,Math.min(10000,parseInt(req.query.page,10) || 1));
+    const limit = Math.max(1,Math.min(50,parseInt(req.query.limit,10) || 20));
+    const cacheKey = `notifications:client:${clientId}:${filter}:${page}:${limit}`;
 
     // Redis cache lookup
     const cached = await getCache(cacheKey);
@@ -40,7 +42,7 @@ async function getClientNotifications(req, res) {
     return res.status(200).json({ success: true, ...data });
   } catch (err) {
     console.error("GET CLIENT NOTIFICATIONS ERROR:", err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: "Unable to process this request. Please retry." });
   }
 }
 
@@ -70,7 +72,7 @@ async function markNotificationAsRead(req, res) {
     });
   } catch (err) {
     console.error("MARK READ ERROR:", err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: "Unable to process this request. Please retry." });
   }
 }
 
@@ -98,7 +100,7 @@ async function markAllNotificationsAsRead(req, res) {
     });
   } catch (err) {
     console.error("MARK ALL READ ERROR:", err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: "Unable to process this request. Please retry." });
   }
 }
 
@@ -119,7 +121,7 @@ async function getClientNotificationStats(req, res) {
     return res.status(200).json({ success: true, stats });
   } catch (err) {
     console.error("GET CLIENT NOTIFICATION STATS ERROR:", err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: "Unable to process this request. Please retry." });
   }
 }
 

@@ -1,39 +1,37 @@
-const express = require("express");
-const cors = require("cors");
-const cookieParser = require("cookie-parser");
-require("./src/config/db"); // Connects to MongoDB
-
-const userroutes = require("./src/Route/FreelancerRoutes.routes");
-const clientroutes = require("./src/Route/ClientRoutes.routes");
-const chatroutes = require("./src/Route/ChatRoutes.routes");
-
-const app = express();
-
-app.set("trust proxy", 1);
-app.use(express.json());
+require('dotenv').config();
+const express=require('express');
+const cors=require('cors');
+const cookieParser=require('cookie-parser');
+const {connectDB}=require('./src/config/db');
+if(process.env.NODE_ENV==='production' && !process.env.JWT_SECRET)throw new Error('JWT_SECRET must be configured.');
+require('./src/services/adminAuth.service').productionSafety();
+const app=express();
+app.set('trust proxy',1);
+app.use(require('helmet')({crossOriginResourcePolicy:{policy:'cross-origin'}}));
+app.use(cors(require('./src/config/cors').options));
+app.use(express.json({limit:'1mb'}));
 app.use(cookieParser());
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow requests with no origin (like mobile apps, curl, postman)
-      if (!origin) return callback(null, true);
-      if (
-        origin.startsWith("http://localhost:") ||
-        origin.startsWith("http://127.0.0.1:") ||
-        origin.includes("vercel.app")
-      ) {
-        return callback(null, true);
-      }
-      return callback(null, true);
-    },
-    credentials: true,
-  })
-);
-
-
-app.use("/api/freelancers", userroutes);
-app.use("/api/clients", clientroutes);
-app.use("/api/client", clientroutes); // Route alias for singular /api/client requests
-app.use("/api/chat", chatroutes);
-
-module.exports = app;
+app.use((req,res,next)=>['GET','HEAD','OPTIONS'].includes(req.method) && !req.path.endsWith('/logout') ? next() : require('./src/middlewares/workOrigin.middleware')(req,res,next));
+app.get('/api/ready',async(req,res)=>{
+  const database=require('./src/config/db').mongoose.connection.readyState===1;
+  const redis=await require('./src/config/redis').pingRedis()!==null;
+  const ready=database && (process.env.NODE_ENV!=='production' || redis);
+  res.status(ready?200:503).json({success:ready,database,redis});
+});
+app.get('/api/health',(req,res)=>res.json({success:true,service:'justfai'}));
+app.use(async(req,res,next)=>{try {await connectDB();next();} catch {res.status(503).json({success:false,message:'The authentication service is temporarily unavailable. Please try again.'});}});
+app.use('/api/admin',require('./src/Route/Admin.routes'));
+app.use('/api/marketplace',require('./src/Route/Marketplace.routes'));
+app.use('/api/freelancers',require('./src/Route/FreelancerRoutes.routes'));
+app.use('/api/clients',require('./src/Route/ClientRoutes.routes'));
+app.use('/api/client',require('./src/Route/ClientRoutes.routes'));
+app.use('/api/chat',require('./src/Route/ChatRoutes.routes'));
+app.use((req,res)=>res.status(404).json({success:false,message:'Endpoint not found.'}));
+app.use((error,req,res,next)=>{
+  if(res.headersSent)return next(error);
+  const upload=error.name==='MulterError' || /Invalid file type/.test(error.message);
+  const resume=/resume/.test(req.path);
+  const status=upload || error.type==='entity.parse.failed' ? 400 : [400,401,403,404,409,413,429,503].includes(error.status) ? error.status : 500;
+  res.status(status).json({success:false,message:upload ? error.code==='LIMIT_FILE_SIZE' ? `Upload a file smaller than ${resume ? 5 : 10} MB.` : resume ? 'Upload a PDF or TXT resume.' : 'Upload a supported PDF, DOC, DOCX or TXT document.' : status===503 ? 'The service is temporarily unavailable. Please retry.' : 'Unable to process this request. Please try again.'});
+});
+module.exports=app;

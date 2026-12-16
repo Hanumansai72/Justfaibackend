@@ -9,6 +9,7 @@ const skillSchema = new mongoose.Schema(
       unique: true,
       trim: true,
     },
+    aliases: [{type:String,trim:true,lowercase:true}],
     category: {
       type: String,
       default: null,

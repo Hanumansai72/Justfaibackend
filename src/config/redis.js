@@ -10,29 +10,19 @@
  */
 const Redis = require("ioredis");
 
-let upstashRedis = null;
-try {
-  const { Redis: UpstashRedis } = require("@upstash/redis");
-  if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
-    upstashRedis = new UpstashRedis({
-      url: process.env.UPSTASH_REDIS_REST_URL,
-      token: process.env.UPSTASH_REDIS_REST_TOKEN,
-    });
-  }
-} catch (err) {
-  // @upstash/redis is optional; ioredis is primary
-}
-
 const redisConfig = {
   host: process.env.REDIS_HOST || "127.0.0.1",
   port: parseInt(process.env.REDIS_PORT, 10) || 6379,
   password: process.env.REDIS_PASSWORD || undefined,
   tls: process.env.REDIS_TLS === "true" ? {} : undefined,
-  maxRetriesPerRequest: null,
-  enableReadyCheck: false,
+  username: process.env.REDIS_USERNAME || undefined,
+  maxRetriesPerRequest: 1,
+  enableReadyCheck: true,
+  enableOfflineQueue: false,
+  connectTimeout: 5000,
+  commandTimeout: 3000,
   retryStrategy(times) {
-    if (times > 5) return null; // stop retrying after 5 attempts if unreachable
-    const delay = Math.min(times * 100, 3000);
+    const delay = Math.min(100 * 2 ** Math.min(times, 6), 10000) + Math.floor(Math.random()*100);
     return delay;
   },
   reconnectOnError(err) {
@@ -47,14 +37,14 @@ const redisConfig = {
 let redisClient = null;
 let isConnected = false;
 
-const shouldConnect = process.env.ENABLE_REDIS === "true" || !!process.env.REDIS_HOST;
+const shouldConnect = process.env.ENABLE_REDIS === "true" || !!process.env.REDIS_HOST || !!process.env.REDIS_URL;
 
 if (shouldConnect) {
   try {
-    redisClient = new Redis(redisConfig);
+    redisClient = process.env.REDIS_URL ? new Redis(process.env.REDIS_URL,redisConfig) : new Redis(redisConfig);
 
     redisClient.on("connect", () => {
-      isConnected = true;
+      isConnected = false;
       console.log(`✅ [Redis] Connected to ${redisConfig.host}:${redisConfig.port}`);
     });
 
@@ -120,10 +110,11 @@ const delCache = async (key) => {
 const delPattern = async (pattern) => {
   if (!redisClient || !isConnected) return;
   try {
-    const keys = await redisClient.keys(pattern);
-    if (keys && keys.length > 0) {
-      await redisClient.del(...keys);
-    }
+    let cursor='0';
+    do {
+      const result=await redisClient.scan(cursor,'MATCH',pattern,'COUNT',100);
+      cursor=result[0];if(result[1].length)await redisClient.del(...result[1]);
+    } while(cursor!=='0' && isConnected);
   } catch (err) {
     console.warn(`[Redis Cache DEL Pattern Error: ${pattern}]`, err.message);
   }
@@ -145,7 +136,6 @@ const pingRedis = async () => {
 
 module.exports = {
   redisClient,
-  upstashRedis,
   redisConfig,
   isRedisConnected: () => isConnected,
   pingRedis,

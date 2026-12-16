@@ -1,0 +1,36 @@
+const {test,beforeEach}=require('node:test');const assert=require('node:assert/strict');const path=require('node:path');
+const inject=(file,value)=>{const key=require.resolve(path.resolve(__dirname,file));require.cache[key]={id:key,filename:key,loaded:true,exports:value};};
+const owner='aaaaaaaaaaaaaaaaaaaaaaaa',other='bbbbbbbbbbbbbbbbbbbbbbbb',appId='cccccccccccccccccccccccc',projectId='dddddddddddddddddddddddd',freelancerId='eeeeeeeeeeeeeeeeeeeeeeee';
+let application,project,updates,notifications,query,transactionCount,claimAvailable,sessionUsed,committed,pushCount;
+const session={withTransaction:async work=>{transactionCount++;await work();committed=true;},endSession:async()=>{}};
+const mongoose=require('mongoose');mongoose.startSession=async()=>session;
+const chain=data=>({populate(){return this;},sort(){return this;},skip(){return this;},limit(){return this;},then(resolve,reject){return Promise.resolve(data).then(resolve,reject);}});
+const applications={aggregate:async pipeline=>{query=pipeline;return [{rows:[application],total:[{total:1}],counts:[{_id:'APPLIED',count:1}]}];},countDocuments:async()=>1,findById:async()=>application,find:input=>{query=input;return chain([application]);},findOne:async input=>String(input.freelancerId.$in[0])===String(application.freelancerId) ? application : null,findOneAndUpdate:async(input,change,options)=>{updates++;sessionUsed=options?.session;application={...application,...change.$set};return application;}};
+inject('../src/models/Client/application.model.js',applications);
+inject('../src/models/Client/Project.model.js',{find:()=>({select:async()=>[{_id:projectId}]}),findOne:async input=>input.clientId===owner && (!input._id || String(input._id)===projectId) ? project : null,findById:async()=>project,findOneAndUpdate:async(input,change,options)=>{assert.equal(input.hiredFreelancerId,null);assert.equal(options.session,session);return claimAvailable ? {...project,...change.$set} : null;}});
+inject('../src/models/Client/Client.model.js',{findById:async()=>({_id:owner,status:'ACTIVE'})});
+const freelancer={_id:freelancerId,userId:other};
+mongoose.models.Freelancer={findOne:async()=>freelancer,findById:async()=>freelancer};
+inject('../src/models/Freelancer/Freelancer.model.js',{Schema:mongoose.models.Freelancer});
+inject('../src/models/Freelancer/Notification.model.js',{Schema:{create:async(docs,options)=>{notifications++;assert.equal(options.session,session);assert.equal(docs[0].recipientUserId,other);return [{_id:'notification'}];}}});
+inject('../src/services/push.service.js',{drainPushQueue:async()=>{assert.equal(committed,true);pushCount++;}});
+inject('../src/services/matching.service.js',{forPairs:async pairs=>pairs.map(()=>({score:70,algorithmVersion:'test'}))});inject('../src/services/notification.service.js',{});inject('../src/config/redis.js',{delCache:async()=>{}});
+const {Update_Application_Status,Sign_Application_Contract,WithdrawProposal}=require('../src/controllers/Freelancer/FreelancerProject.controller');
+const {Get_Applications}=require('../src/controllers/Client/ClientProject.controller');
+const res=()=>({code:200,status(code){this.code=code;return this;},json(data){this.data=data;return this;}});
+const request=status=>({user:{id:owner,role:'CLIENT'},params:{applicationId:appId},body:{status},query:{}});
+beforeEach(()=>{application={_id:appId,projectId,freelancerId,status:'APPLIED',save:async()=>{updates++;}};project={_id:projectId,clientId:owner,title:'Real project',termsType:'CLIENT_DEFINED',customTerms:'Saved client agreement'};updates=0;notifications=0;query=null;transactionCount=0;claimAvailable=true;sessionUsed=null;committed=false;pushCount=0;});
+test('client list scopes applications to owned projects and excludes withdrawn records',async()=>{const output=res();await Get_Applications(request(''),output);assert.equal(output.code,200);assert.equal(String(query[3].$match['ownedProject.clientId']),owner);assert.equal(query[0].$match.status.$ne,'WITHDRAWN');assert.equal(query.at(-1).$facet.rows[3].$limit,20);assert.equal(updates,0);});
+test('client cannot select a foreign project scope',async()=>{const input=request('');input.query.projectId=other;const output=res();await Get_Applications(input,output);assert.equal(output.code,404);assert.equal(query,null);});
+test('freelancer cannot accept their own proposal and another client cannot review it',async()=>{for(const user of [{id:other,role:'FREELANCER'},{id:other,role:'CLIENT'}]){const output=res();await Update_Application_Status({...request('ACCEPTED'),user},output);assert.ok([403,404].includes(output.code));}assert.equal(updates,0);assert.equal(notifications,0);assert.equal(pushCount,0);});
+test('opening an application records viewed time and uses transactional notification',async()=>{const output=res();await Update_Application_Status(request('VIEWED'),output);assert.equal(output.code,200);assert.equal(application.status,'VIEWED');assert.ok(application.viewedAt);assert.equal(notifications,1);assert.equal(transactionCount,1);assert.equal(sessionUsed,session);assert.equal(pushCount,0);});
+test('acceptance records timestamp and authoritative terms with one persistent notification',async()=>{const output=res();await Update_Application_Status(request('ACCEPTED'),output);assert.equal(output.code,200);assert.equal(application.agreementText,'Saved client agreement');assert.ok(application.acceptedAt);assert.equal(notifications,1);const replay=res();await Update_Application_Status(request('ACCEPTED'),replay);assert.equal(replay.code,200);assert.equal(updates,1);assert.equal(notifications,1);});
+test('a project already claimed by another acceptance rejects without application or notification writes',async()=>{claimAvailable=false;const output=res();await Update_Application_Status(request('ACCEPTED'),output);assert.equal(output.code,409);assert.equal(updates,0);assert.equal(notifications,0);assert.equal(pushCount,0);});
+test('terminal proposals cannot be reopened',async()=>{application.status='WITHDRAWN';const output=res();await Update_Application_Status(request('ACCEPTED'),output);assert.equal(output.code,409);assert.equal(updates,0);});
+
+ test('freelancer tracker attaches the shared pair score and rejects client accounts',async()=>{
+ const {Get_Applications:ownApplications}=require('../src/controllers/Freelancer/FreelancerProject.controller');
+ const output=res();await ownApplications({user:{id:other,role:'FREELANCER'},query:{}},output);
+ assert.equal(output.code,200);assert.equal(output.data.applications[0].match.score,70);
+ const denied=res();await ownApplications({user:{id:owner,role:'CLIENT'},query:{}},denied);assert.equal(denied.code,403);
+ });

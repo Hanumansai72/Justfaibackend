@@ -1,0 +1,1 @@
+module.exports={version:'project-fit-v1',weights:{skills:40,experience:15,reviews:15,reliability:10,rateCompatibility:8,portfolio:5,availability:4,recency:3},reviewPrior:3.5,reviewPriorCount:5,reliabilityPriorCount:4,ttl:300,aliases:{reactjs:'react','react.js':'react',nodejs:'node','node.js':'node',typescript:'typescript',javascript:'javascript'}};

@@ -1,0 +1,11 @@
+const {test,beforeEach}=require('node:test');const assert=require('node:assert/strict');
+process.env.GOOGLE_CLIENT_ID='test-client';
+let aud,verified,tokenValid,userInfoCalls;
+const inject=(name,value)=>{const key=require.resolve(name);require.cache[key]={id:key,filename:key,loaded:true,exports:value};};
+inject('google-auth-library',{OAuth2Client:class{async getTokenInfo(){return {aud,expiry_date:Date.now()+10000};}async verifyIdToken(){if(!tokenValid)throw new Error('invalid');return {getPayload:()=>({sub:'subject',email:'person@example.test',email_verified:verified})};}}});
+inject('axios',{get:async()=>{userInfoCalls++;return {data:{sub:'subject',email:'person@example.test',email_verified:verified,name:'Person'}};}});
+const {verifyGoogleTokenOrCode}=require('../src/services/googleAuth.service');
+beforeEach(()=>{aud='test-client';verified=true;tokenValid=true;userInfoCalls=0;});
+test('accepts a valid audience and verified Google email',async()=>{assert.equal((await verifyGoogleTokenOrCode({access_token:'test'})).email,'person@example.test');});
+test('rejects tokens issued for another app before fetching user information',async()=>{aud='attacker-client';await assert.rejects(()=>verifyGoogleTokenOrCode({access_token:'test'}));assert.equal(userInfoCalls,0);});
+test('requires verified email and fails closed on ID-token verification errors',async()=>{verified=false;await assert.rejects(()=>verifyGoogleTokenOrCode({credential:'test'}));verified=true;tokenValid=false;await assert.rejects(()=>verifyGoogleTokenOrCode({credential:'test'}));assert.equal(userInfoCalls,0);});

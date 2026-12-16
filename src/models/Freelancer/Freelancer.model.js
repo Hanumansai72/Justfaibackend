@@ -79,6 +79,7 @@ const languageSchema = new mongoose.Schema(
 
 const reviewSchema = new mongoose.Schema(
   {
+    projectId: {type:mongoose.Schema.Types.ObjectId,ref:"Project"},
     clientId: { type: mongoose.Schema.Types.ObjectId, ref: "Client" },
     rating: { type: Number, required: true },
     communication: Number,
@@ -192,7 +193,7 @@ const freelancerSchema = new mongoose.Schema(
     },
     currency: {
       type: String,
-      default: "USD",
+      default: "INR",
     },
     availability: {
       type: String,
@@ -204,6 +205,7 @@ const freelancerSchema = new mongoose.Schema(
       enum: ["FULL_TIME", "PART_TIME", "FREELANCER", "CONTRACT"],
       default: "FREELANCER",
     },
+    onboardingCompletedAt: { type: Date, default: null },
     profileCompletion: {
       type: Number,
       default: 0,
@@ -267,9 +269,12 @@ class FreelancerModel {
       hourlyRate: data.hourlyRate ? parseFloat(data.hourlyRate) : 0,
       minimumBudget: data.minimumBudget ? parseFloat(data.minimumBudget) : null,
       maximumBudget: data.maximumBudget ? parseFloat(data.maximumBudget) : null,
-      currency: data.currency || "USD",
+      currency: data.currency || "INR",
       availability: data.availability || "AVAILABLE",
       employmentType: data.employmentType || "FREELANCER",
+      onboardingCompletedAt: data.onboardingCompletedAt || null,
+      skills: data.skills || [],
+      portfolio: data.portfolio || [],
       profileCompletion: data.profileCompletion || 0,
       profileStrength: data.profileStrength || 0,
     });
@@ -282,7 +287,7 @@ class FreelancerModel {
   static async findByUserId(userId) {
     if (!userId) return null;
     return await Freelancer.findOne({ userId })
-      .populate("user", "email phone role status emailVerified phoneVerified")
+      .populate("user", "email phone dateOfBirth role status emailVerified phoneVerified")
       .exec();
   }
 
@@ -302,7 +307,7 @@ class FreelancerModel {
   static async getFullProfileByUserId(userId) {
     if (!userId) return null;
     return await Freelancer.findOne({ userId })
-      .populate("user", "email phone role status emailVerified phoneVerified")
+      .populate("user", "email phone dateOfBirth role status emailVerified phoneVerified")
       .exec();
   }
 
@@ -310,14 +315,14 @@ class FreelancerModel {
    * Update Freelancer profile
    */
   static async update(id, updateData) {
-    return await Freelancer.findByIdAndUpdate(id, { $set: updateData }, { new: true }).exec();
+    return await Freelancer.findByIdAndUpdate(id, { $set: updateData }, { new: true, runValidators: true }).exec();
   }
 
   /**
    * Update Freelancer profile by UserId
    */
   static async updateByUserId(userId, updateData) {
-    return await Freelancer.findOneAndUpdate({ userId }, { $set: updateData }, { new: true }).exec();
+    return await Freelancer.findOneAndUpdate({ userId }, { $set: updateData }, { new: true, runValidators: true }).exec();
   }
 
   /**

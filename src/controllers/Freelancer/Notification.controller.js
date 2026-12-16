@@ -34,8 +34,8 @@ async function getFreelancerNotifications(req, res) {
 
     const result = await NotificationModel.findByFreelancerId(freelancerId, {
       filter,
-      page: parseInt(page, 10) || 1,
-      limit: parseInt(limit, 10) || 20,
+      page: Math.max(1,Math.min(10000,parseInt(page,10) || 1)),
+      limit: Math.max(1,Math.min(50,parseInt(limit,10) || 20)),
     });
 
     return res.status(200).json({
@@ -51,7 +51,7 @@ async function getFreelancerNotifications(req, res) {
     console.error("Error in getFreelancerNotifications:", error);
     return res.status(500).json({
       success: false,
-      message: error.message || "Failed to fetch notifications",
+      message: "Failed to fetch notifications",
     });
   }
 }
@@ -88,7 +88,7 @@ async function markNotificationAsRead(req, res) {
     console.error("Error in markNotificationAsRead:", error);
     return res.status(500).json({
       success: false,
-      message: error.message || "Failed to update notification",
+      message: "Failed to update notification",
     });
   }
 }
@@ -117,7 +117,7 @@ async function markAllNotificationsAsRead(req, res) {
     console.error("Error in markAllNotificationsAsRead:", error);
     return res.status(500).json({
       success: false,
-      message: error.message || "Failed to mark notifications as read",
+      message: "Failed to mark notifications as read",
     });
   }
 }
@@ -146,7 +146,7 @@ async function getNotificationStats(req, res) {
     console.error("Error in getNotificationStats:", error);
     return res.status(500).json({
       success: false,
-      message: error.message || "Failed to fetch notification stats",
+      message: "Failed to fetch notification stats",
     });
   }
 }

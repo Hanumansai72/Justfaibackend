@@ -1,5 +1,7 @@
 const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
+const { validateDateOfBirth, phone: validPhone } = require('../../validation/signup');
+const { issueSession, signupChallenge, readSignupToken, authError, randomPassword } = require('../../services/authSession.service');
+const {clearSession}=require('../../services/sessionCookies.service');
 const Client = require("../../models/Client/login.model");
 const { verifyGoogleTokenOrCode } = require("../../services/googleAuth.service");
 
@@ -9,7 +11,8 @@ const { verifyGoogleTokenOrCode } = require("../../services/googleAuth.service")
 async function clientSignup(req, res) {
   try {
     const { email, password, fullName, phonenumber, Phone, companyName } = req.body;
-    const phone = phonenumber || Phone || "";
+    const phone = validPhone(phonenumber || Phone || "", false);
+    const dateOfBirth = validateDateOfBirth(req.body.dateOfBirth);
 
     if (!email || !password || !fullName) {
       return res.status(400).json({ message: "Email, password, and full name are required" });
@@ -24,6 +27,7 @@ async function clientSignup(req, res) {
     const hashedPassword = await bcrypt.hash(password, 10);
     const newClient = await Client.create({
       email: normalizedEmail,
+      dateOfBirth,
       password: hashedPassword,
       role: "CLIENT",
       status: "ACTIVE",
@@ -32,31 +36,15 @@ async function clientSignup(req, res) {
       companyName: companyName ? companyName.trim() : null,
     });
 
-    const token = jwt.sign(
-      { id: newClient._id, email: newClient.email, role: newClient.role, fullName: newClient.fullName },
-      process.env.JWT_SECRET || "JUSTFAI",
-      { expiresIn: "7d" }
-    );
-    res.cookie("token", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
     const userInfo = {
       id: newClient._id,
       email: newClient.email,
       fullName: newClient.fullName,
       role: newClient.role,
+      tokenVersion: newClient.tokenVersion || 0,
     };
 
-    res.cookie("user_info", encodeURIComponent(JSON.stringify(userInfo)), {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    issueSession(res,userInfo);
 
     res.status(201).json({
       success: true,
@@ -65,7 +53,7 @@ async function clientSignup(req, res) {
     });
   } catch (err) {
     console.error("CLIENT SIGNUP ERROR:", err);
-    res.status(500).json({ message: err.message });
+    return authError(res, err);
   }
 }
 
@@ -83,39 +71,24 @@ async function clientLogin(req, res) {
     const normalizedEmail = email.trim().toLowerCase();
     const client = await Client.findOne({ email: normalizedEmail });
     if (!client) {
-      return res.status(404).json({ message: "Client not found" });
+      return res.status(401).json({ success:false,message: "Invalid email or password." });
     }
 
+    if (client.role !== "CLIENT" || client.status !== "ACTIVE") return res.status(403).json({success:false,message:"Client access required."});
     const isMatch = await bcrypt.compare(password, client.password);
     if (!isMatch) {
-      return res.status(400).json({ message: "Invalid credentials" });
+      return res.status(401).json({ success:false,message: "Invalid email or password." });
     }
-
-    const token = jwt.sign(
-      { id: client._id, email: client.email, role: client.role, fullName: client.fullName },
-      process.env.JWT_SECRET || "JUSTFAI",
-      { expiresIn: "7d" }
-    );
-    res.cookie("token", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
 
     const userInfo = {
       id: client._id,
       email: client.email,
       fullName: client.fullName,
       role: client.role,
+      tokenVersion: client.tokenVersion || 0,
     };
 
-    res.cookie("user_info", encodeURIComponent(JSON.stringify(userInfo)), {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    issueSession(res,userInfo);
 
     res.status(200).json({
       success: true,
@@ -124,7 +97,7 @@ async function clientLogin(req, res) {
     });
   } catch (err) {
     console.error("CLIENT LOGIN ERROR:", err);
-    res.status(500).json({ message: err.message });
+    return authError(res, err);
   }
 }
 
@@ -133,16 +106,8 @@ async function clientLogin(req, res) {
  */
 async function clientLogout(req, res) {
   try {
-    res.clearCookie("token", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-    });
-    res.clearCookie("user_info", {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-    });
+    await require('../../services/authSession.service').revokeSessions(req,'CLIENT');
+    clearSession(res,'CLIENT');
     return res.status(200).json({ success: true, message: "Logged out successfully" });
   } catch (err) {
     console.error("CLIENT LOGOUT ERROR:", err);
@@ -160,10 +125,10 @@ async function getprofile(req, res) {
     if (!client) {
       return res.status(404).json({ message: "Client profile not found" });
     }
-    res.status(200).json({ client });
+    res.status(200).json({ client, sessionExpiresAt:req.user.exp*1000 });
   } catch (err) {
     console.error("GET PROFILE ERROR:", err);
-    res.status(500).json({ message: err.message });
+    return authError(res, err);
   }
 }
 
@@ -196,7 +161,7 @@ async function updateProfile(req, res) {
     res.status(200).json({ success: true, message: "Profile updated successfully", client: updated });
   } catch (err) {
     console.error("UPDATE PROFILE ERROR:", err);
-    res.status(500).json({ message: err.message });
+    return authError(res, err);
   }
 }
 
@@ -232,88 +197,46 @@ async function changePassword(req, res) {
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     client.password = hashedPassword;
+    client.tokenVersion = (client.tokenVersion || 0) + 1;
     await client.save();
 
-    res.status(200).json({ success: true, message: "Password changed successfully" });
+    clearSession(res,'CLIENT');
+    res.status(200).json({ success: true, message: 'Password changed. Please log in again.' });
   } catch (err) {
     console.error("CHANGE PASSWORD ERROR:", err);
-    res.status(500).json({ message: err.message });
+    return authError(res, err);
   }
 }
 
 /**
  * Client Google Login / Signup
  */
-async function clientGoogleLogin(req, res) {
+async function clientGoogleLogin(req,res) {
   try {
-    const { credential, token, access_token, code } = req.body;
-    if (!credential && !token && !access_token && !code) {
-      return res.status(400).json({ message: "Google authentication token or code is required" });
-    }
+    const identity=await verifyGoogleTokenOrCode(req.body);
+    const client=await Client.findOne({email:identity.email});
+    if(!client || !client.dateOfBirth)return res.json(signupChallenge(identity,'CLIENT'));
+    validateDateOfBirth(client.dateOfBirth);
+    if(client.role!=='CLIENT' || client.status!=='ACTIVE')return res.status(403).json({success:false,message:'This account cannot access the client portal.'});
+    const user={id:client._id,email:client.email,fullName:client.fullName,role:'CLIENT',tokenVersion:client.tokenVersion || 0,picture:identity.picture}; issueSession(res,user); return res.json({success:true,user});
+  } catch(error) { return authError(res,error); }
+}
 
-    const { email, fullName, picture } = await verifyGoogleTokenOrCode({
-      credential,
-      token,
-      access_token,
-      code,
-    });
-
-    if (!email) {
-      return res.status(400).json({ message: "Unable to retrieve email from Google" });
-    }
-
-    const normalizedEmail = email.trim().toLowerCase();
-    let client = await Client.findOne({ email: normalizedEmail });
-
-    if (!client) {
-      const randomPassword = await bcrypt.hash(`google_oauth_${Date.now()}_${Math.random()}`, 10);
-      client = await Client.create({
-        email: normalizedEmail,
-        password: randomPassword,
-        role: "CLIENT",
-        status: "ACTIVE",
-        isVerified: true,
-        fullName: fullName || normalizedEmail.split("@")[0],
-      });
-    }
-
-    const jwtToken = jwt.sign(
-      { id: client._id, email: client.email, role: client.role, fullName: client.fullName },
-      process.env.JWT_SECRET || "JUSTFAI",
-      { expiresIn: "7d" }
-    );
-
-    res.cookie("token", jwtToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    const userInfo = {
-      id: client._id,
-      email: client.email,
-      fullName: client.fullName,
-      role: client.role,
-      picture: picture || null,
-    };
-
-    res.cookie("user_info", encodeURIComponent(JSON.stringify(userInfo)), {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: "Google login successful",
-      user: userInfo,
-    });
-  } catch (err) {
-    console.error("CLIENT GOOGLE LOGIN ERROR:", err);
-    return res.status(500).json({ message: err.message || "Failed to authenticate with Google" });
-  }
+async function clientGoogleSignup(req,res) {
+  try {
+    const identity=readSignupToken(req.body.signupToken,'CLIENT');
+    const dateOfBirth=validateDateOfBirth(req.body.dateOfBirth);
+    const phonenumber=validPhone(req.body.phonenumber || '',false);
+    let client=await Client.findOne({email:identity.email});
+    if(client) {
+      if(client.role!=='CLIENT' || client.status!=='ACTIVE')return res.status(403).json({success:false,message:'Client access required.'});
+      if(client.dateOfBirth && client.dateOfBirth!==dateOfBirth)return res.status(400).json({success:false,message:'Your saved date of birth cannot be changed here.'});
+      client.dateOfBirth=dateOfBirth; client.googleId=identity.googleId;
+      if(phonenumber)client.phonenumber=phonenumber;
+      await client.save();
+    } else { client=await Client.create({email:identity.email,password:await bcrypt.hash(randomPassword(),10),role:'CLIENT',status:'ACTIVE',isVerified:true,fullName:identity.fullName,dateOfBirth,googleId:identity.googleId,phonenumber}); }
+    const user={id:client._id,email:client.email,fullName:client.fullName,role:'CLIENT',tokenVersion:client.tokenVersion || 0,picture:identity.picture}; issueSession(res,user); return res.json({success:true,user});
+  } catch(error) { return authError(res,error); }
 }
 
 module.exports = {
@@ -321,6 +244,7 @@ module.exports = {
   clientLogin,
   clientLogout,
   clientGoogleLogin,
+  clientGoogleSignup,
   getprofile,
   updateProfile,
   changePassword,
