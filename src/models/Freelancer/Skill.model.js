@@ -33,6 +33,21 @@ class SkillModel {
     ).exec();
   }
 
+  static async upsertSkills(names) {
+    try {
+      await Skill.bulkWrite(names.map(name=>({
+        updateOne:{filter:{name},update:{$setOnInsert:{name}},upsert:true},
+      })),{ordered:false});
+    } catch(error) {
+      // Concurrent catalog inserts are harmless if all requested skills exist.
+      if(error.code!==11000 || error.writeErrors?.some(write=>write.code!==11000))throw error;
+    }
+    const rows=await Skill.find({name:{$in:names}}).exec();
+    const byName=new Map(rows.map(skill=>[skill.name,skill]));
+    if(names.some(name=>!byName.has(name)))throw new Error('Skill catalog write incomplete.');
+    return names.map(name=>byName.get(name));
+  }
+
   /**
    * Find skill by name
    */

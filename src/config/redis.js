@@ -36,6 +36,7 @@ const redisConfig = {
 
 let redisClient = null;
 let isConnected = false;
+let readinessWait;
 
 const shouldConnect = process.env.ENABLE_REDIS === "true" || !!process.env.REDIS_HOST || !!process.env.REDIS_URL;
 
@@ -123,8 +124,24 @@ const delPattern = async (pattern) => {
 /**
  * Health check: Ping Redis and return latency in ms.
  */
+function waitForRedis() {
+  if (!redisClient || isConnected) return Promise.resolve(isConnected);
+  if (!readinessWait) {
+    readinessWait = new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        redisClient.removeListener('ready', finish);
+        resolve(isConnected);
+      };
+      const timer = setTimeout(finish, 2000);
+      redisClient.once('ready', finish);
+    }).finally(() => { readinessWait = undefined; });
+  }
+  return readinessWait;
+}
+
 const pingRedis = async () => {
-  if (!redisClient || !isConnected) return null;
+  if (!(await waitForRedis())) return null;
   try {
     const start = Date.now();
     await redisClient.ping();
@@ -138,6 +155,7 @@ module.exports = {
   redisClient,
   redisConfig,
   isRedisConnected: () => isConnected,
+  waitForRedis,
   pingRedis,
   getCache,
   setCache,

@@ -1,0 +1,1 @@
+"use strict";(globalThis.webpackChunkfreelancers||=[]).push([[462,846],{9811(e,a,r){r.r(a),r.d(a,{default:()=>s});r(9950);var u=r(8207),l=r(4414);function s(){return(0,l.jsx)(u.default,{mode:"email"})}}}]);

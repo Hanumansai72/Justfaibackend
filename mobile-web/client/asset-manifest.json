@@ -1,13 +1,13 @@
 {
   "files": {
     "main.css": "/mobile/client/static/css/main.82fa4594.css",
-    "main.js": "/mobile/client/static/js/main.4947b1ac.js",
+    "main.js": "/mobile/client/static/js/main.c443cb28.js",
     "static/css/371.26acb9f7.chunk.css": "/mobile/client/static/css/371.26acb9f7.chunk.css",
     "static/js/371.7ea5384b.chunk.js": "/mobile/client/static/js/371.7ea5384b.chunk.js",
     "static/css/53.32326051.chunk.css": "/mobile/client/static/css/53.32326051.chunk.css",
-    "static/js/53.1121b25f.chunk.js": "/mobile/client/static/js/53.1121b25f.chunk.js",
+    "static/js/53.56080e3b.chunk.js": "/mobile/client/static/js/53.56080e3b.chunk.js",
     "static/css/128.2fc91957.chunk.css": "/mobile/client/static/css/128.2fc91957.chunk.css",
-    "static/js/128.344dafa7.chunk.js": "/mobile/client/static/js/128.344dafa7.chunk.js",
+    "static/js/128.649e255a.chunk.js": "/mobile/client/static/js/128.649e255a.chunk.js",
     "static/css/346.ae0150c8.chunk.css": "/mobile/client/static/css/346.ae0150c8.chunk.css",
     "static/js/346.c80a0e25.chunk.js": "/mobile/client/static/js/346.c80a0e25.chunk.js",
     "static/css/355.9ade311d.chunk.css": "/mobile/client/static/css/355.9ade311d.chunk.css",
@@ -59,6 +59,6 @@
   },
   "entrypoints": [
     "static/css/main.82fa4594.css",
-    "static/js/main.4947b1ac.js"
+    "static/js/main.c443cb28.js"
   ]
 }

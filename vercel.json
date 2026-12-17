@@ -5,9 +5,16 @@
         "src": "app.js",
         "use": "@vercel/node",
         "config": { "includeFiles": "mobile-web/**" }
-      }
+      },
+      { "src": "mobile-web/*/static/**/*", "use": "@vercel/static" }
     ],
     "routes": [
+      {
+        "src": "/mobile/(client|freelancer)/static/(.*)",
+        "methods": ["GET", "HEAD"],
+        "headers": { "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" },
+        "dest": "/mobile-web/$1/static/$2"
+      },
       {
         "src": "/(.*)",
         "dest": "app.js"

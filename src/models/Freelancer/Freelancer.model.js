@@ -252,7 +252,7 @@ class FreelancerModel {
   /**
    * Create Freelancer profile
    */
-  static async create(data) {
+  static async create(data, options) {
     const freelancer = new Freelancer({
       userId: data.userId,
       displayName: data.displayName,
@@ -278,7 +278,7 @@ class FreelancerModel {
       profileCompletion: data.profileCompletion || 0,
       profileStrength: data.profileStrength || 0,
     });
-    return await freelancer.save();
+    return await freelancer.save(options);
   }
 
   /**

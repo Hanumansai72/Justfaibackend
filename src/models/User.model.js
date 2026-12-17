@@ -73,7 +73,7 @@ class UserModel {
   /**
    * Create a new User
    */
-  static async create(data) {
+  static async create(data, options) {
     const user = new User({
       email: data.email,
       ...(data.phone ? { phone: data.phone } : {}),
@@ -85,7 +85,7 @@ class UserModel {
       emailVerified: data.emailVerified || false,
       phoneVerified: data.phoneVerified || false,
     });
-    return await user.save();
+    return await user.save(options);
   }
 
   /**

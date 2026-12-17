@@ -1,24 +1,25 @@
 const bcrypt = require("bcryptjs");
+const { mongoose } = require('../../config/db');
 const { validateFreelancerProfile, isFreelancerComplete, safeUrl, text: cleanText } = require('../../validation/signup');
 const { issueSession, signupChallenge, readSignupToken, authError, randomPassword } = require('../../services/authSession.service');
 const userInfo = (user, profile) => ({id:user.id,freelancerId:profile?.id || null,email:user.email,fullName:profile?.displayName || '',title:profile?.headline || '',role:user.role,tokenVersion:user.tokenVersion || 0,requiresOnboarding:!isFreelancerComplete(user,profile)});
-async function profileInput(body) {
-  const valid=validateFreelancerProfile(body);
-  const skills=[];
-  for(const name of valid.skills) { const skill=await SkillModel.upsertSkill(name); skills.push({skillId:skill.id,name:skill.name,level:'INTERMEDIATE'}); }
-  return {...valid,skills};
+async function profileInput(valid) {
+  const skills = await SkillModel.upsertSkills(valid.skills);
+  return {...valid,skills:skills.map(skill=>({skillId:skill.id,name:skill.name,level:'INTERMEDIATE'}))};
 }
 async function createFreelancer(body, identity) {
-  const valid=await profileInput(body);
+  const input=validateFreelancerProfile(body);
   const email=identity ? identity.email : cleanText(body.email,'email',254,true).toLowerCase();
   if(!identity && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof body.password!=='string' || body.password.length<8)) throw Object.assign(new Error('Enter a valid email and a password of at least 8 characters.'),{status:400});
-  if(await UserModel.findByEmail(email))throw Object.assign(new Error('An account with this email already exists. Please sign in.'),{status:409});
   const fullName=cleanText(identity?.fullName || body.fullName,'full name',160,true);
-  const user=await UserModel.create({email,phone:valid.phoneNumber,dateOfBirth:valid.dateOfBirth,googleId:identity?.googleId,passwordHash:await bcrypt.hash(identity ? randomPassword() : body.password,10),role:'FREELANCER',status:'ACTIVE',emailVerified:!!identity});
-  try {
-    const profile=await FreelancerModel.create({userId:user.id,displayName:fullName,headline:body.title?.trim() || 'Freelancer',country:valid.country,city:valid.city,hourlyRate:valid.hourlyRate,skills:valid.skills,portfolio:valid.portfolioUrl ? [{title:valid.portfolioTitle,projectUrl:valid.portfolioUrl}] : [],profilePhoto:identity?.picture || null,onboardingCompletedAt:new Date()});
+  const headline=cleanText(body.title || 'Freelancer','headline',200,true);
+  if(await UserModel.Schema.exists({$or:[{email},{phone:input.phoneNumber}]}))throw Object.assign(new Error('Account already exists.'),{status:409});
+  const [valid,passwordHash]=await Promise.all([profileInput(input),bcrypt.hash(identity ? randomPassword() : body.password,10)]);
+  return mongoose.connection.transaction(async session=>{
+    const user=await UserModel.create({email,phone:valid.phoneNumber,dateOfBirth:valid.dateOfBirth,googleId:identity?.googleId,passwordHash,role:'FREELANCER',status:'ACTIVE',emailVerified:!!identity},{session});
+    const profile=await FreelancerModel.create({userId:user.id,displayName:fullName,headline,country:valid.country,city:valid.city,hourlyRate:valid.hourlyRate,skills:valid.skills,portfolio:valid.portfolioUrl ? [{title:valid.portfolioTitle,projectUrl:valid.portfolioUrl}] : [],profilePhoto:identity?.picture || null,onboardingCompletedAt:new Date()},{session});
     return {user,profile};
-  } catch(error) { await UserModel.delete(user.id); throw error; }
+  });
 }
 const {clearSession}=require('../../services/sessionCookies.service');
 const { UserModel, FreelancerModel, SkillModel } = require("../../models");
@@ -96,8 +97,9 @@ async function completeOnboarding(req,res) {
   try {
     const user=await UserModel.findById(req.user.id);
     if(!user || user.role!=='FREELANCER' || user.status!=='ACTIVE')return res.status(403).json({success:false,message:'Freelancer access required.'});
-    const valid=await profileInput(req.body);
-    if(user.dateOfBirth && user.dateOfBirth!==valid.dateOfBirth)throw Object.assign(new Error('Your saved date of birth cannot be changed here.'),{status:400});
+    const input=validateFreelancerProfile(req.body);
+    if(user.dateOfBirth && user.dateOfBirth!==input.dateOfBirth)throw Object.assign(new Error('Your saved date of birth cannot be changed here.'),{status:400});
+    const valid=await profileInput(input);
     let profile=await FreelancerModel.findByUserId(user.id);
     const fields={country:valid.country,city:valid.city,hourlyRate:valid.hourlyRate,skills:valid.skills,onboardingCompletedAt:new Date()};
     if(valid.portfolioUrl)fields.portfolio=[...(profile?.portfolio || []),{title:valid.portfolioTitle,projectUrl:valid.portfolioUrl}];
